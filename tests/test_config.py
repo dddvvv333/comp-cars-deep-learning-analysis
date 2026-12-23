@@ -90,6 +90,18 @@ class TestTransformConfigCall:
         assert result.shape == (3, 32, 32)
 
     @pytest.mark.unit
+    def test_transform_pipeline_caching_and_invalidation(self) -> None:
+        """Compiled transform is cached and rebuilt only when config changes."""
+        config = TransformConfig(resize=(32, 32), augment=False)
+        first = config._get_transforms()
+        second = config._get_transforms()
+        assert first is second
+
+        config.resize = (64, 64)
+        rebuilt = config._get_transforms()
+        assert rebuilt is not first
+
+    @pytest.mark.unit
     def test_critical_transform_error_raises_runtime_error(self) -> None:
         """Unprocessable inputs raise ``RuntimeError``."""
         config = TransformConfig(use_bbox=False)

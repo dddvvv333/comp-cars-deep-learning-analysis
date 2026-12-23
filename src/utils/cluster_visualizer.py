@@ -550,7 +550,6 @@ class ClusterVisualizer:
             )
 
         logging.info(f"Render complete: {images_loaded}/{total_attempts} images loaded")
-        plt.tight_layout()
         if not save_mode:
             plt.show()
         return fig

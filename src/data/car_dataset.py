@@ -179,6 +179,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         self._identify_classes()
         self.label_encoder = self._initialize_label_encoder()
         self.df = self._filter_dataframe()
+        self._build_lookup_indices()
         self._create_data_splits()
 
         logging.info(
@@ -387,6 +388,46 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         )
         return filtered_df
 
+    def _build_lookup_indices(self) -> None:
+        """Precompute O(1) lookup structures for sampling and item loading."""
+        self._regular_classes_set: set[Any] = set(self.regular_classes)
+        self._train_label_map: dict[str, int] = {
+            str(cls): idx for idx, cls in enumerate(self.label_encoder.classes_)
+        }
+        self._full_label_map: dict[str, int] = {
+            str(cls): idx for idx, cls in enumerate(self.label_encoder_full.classes_)
+        }
+
+        has_type = "type" in self.df.columns
+        types_iter = self.df["type"] if has_type else [""] * len(self.df)
+        self._image_metadata: dict[str, dict[str, Any]] = {}
+        self._class_view_paths: dict[Any, dict[str, list[str]]] = {}
+        views_set = set(self.views)
+
+        for make, car_type, model, year, view, path in zip(
+            self.df["make"],
+            types_iter,
+            self.df["model"],
+            self.df["released_year"],
+            self.df["viewpoint"],
+            self.df["image_path"],
+            strict=True,
+        ):
+            if path not in self._image_metadata:
+                self._image_metadata[path] = {
+                    "make": make,
+                    "type": car_type,
+                    "model": model,
+                    "released_year": year,
+                    "viewpoint": view,
+                }
+            if view in views_set:
+                key: Any = (
+                    (model, year) if self.class_granularity == "model+year" else model
+                )
+                view_map = self._class_view_paths.setdefault(key, {})
+                view_map.setdefault(view, []).append(path)
+
     def _create_text_descriptor(self, image_paths: str | list[str]) -> str:
         """Build a textual description for one or more image paths.
 
@@ -406,10 +447,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         try:
             rows = []
             for path in image_paths:
-                matching_rows = self.df[self.df["image_path"] == path]
-                if matching_rows.empty:
+                meta = self._image_metadata.get(path)
+                if meta is None:
                     raise CarDatasetError(f"Image not found in dataset: {path}")
-                rows.append(matching_rows.iloc[0])
+                rows.append(meta)
         except Exception as exc:
             raise CarDatasetError(f"Error retrieving image information: {exc}") from exc
 
@@ -481,28 +522,16 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         Returns:
             List of ``(class_key, image_paths)`` sample tuples.
         """
-        if self.class_granularity == "model+year" and isinstance(class_key, tuple):
-            model, year = class_key
-            class_data = self.df[
-                (self.df["model"] == model)
-                & (self.df["released_year"] == year)
-                & (self.df["viewpoint"].isin(self.views))
-            ]
-        else:
-            class_data = self.df[
-                (self.df["model"] == class_key)
-                & (self.df["viewpoint"].isin(self.views))
-            ]
+        view_map = self._class_view_paths.get(class_key)
+        if not view_map:
+            return []
 
-        grouped = class_data.groupby("viewpoint")
         view_images: dict[str, list[str]] = {}
         for view in self.views:
-            if view in grouped.groups:
-                paths = list(grouped.get_group(view)["image_path"])
+            paths = list(view_map.get(view, []))
+            if paths:
                 random.shuffle(paths)
-                view_images[view] = paths
-            else:
-                view_images[view] = []
+            view_images[view] = paths
 
         min_images = min(
             (len(view_images[v]) for v in self.views if view_images[v]),
@@ -615,10 +644,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         class_key, image_paths = samples[idx]
         label_str = self._format_class_key(class_key)
 
-        if class_key in self.regular_classes:
-            label = self.label_encoder.transform([label_str])[0]
+        if class_key in self._regular_classes_set:
+            label = self._train_label_map[label_str]
         elif self.current_split == "test" and self.include_oneshot_in_test:
-            label = self.label_encoder_full.transform([label_str])[0]
+            label = self._full_label_map[label_str]
         else:
             raise ValueError(
                 f"One-shot class {class_key} encountered outside the test split"
@@ -912,6 +941,8 @@ def create_car_dataset(
     train_dataset.transform = train_transform
     train_dataset.set_split("train")
 
+    use_pin_memory = torch.cuda.is_available()
+
     train_sampler: MPerClassSamplerWrapper | None
     if sampling_strategy == "standard":
         train_sampler = None
@@ -920,7 +951,7 @@ def create_car_dataset(
             batch_size=batch_size,
             shuffle=True,
             num_workers=num_workers,
-            pin_memory=True,
+            pin_memory=use_pin_memory,
             collate_fn=robust_collate_fn,
         )
         logging.info(f"Train loader: standard shuffle, batch_size={batch_size}")
@@ -936,7 +967,7 @@ def create_car_dataset(
             batch_size=p_classes * k_samples,
             sampler=train_sampler,
             num_workers=num_workers,
-            pin_memory=True,
+            pin_memory=use_pin_memory,
             collate_fn=robust_collate_fn,
         )
         logging.info(
@@ -952,7 +983,7 @@ def create_car_dataset(
         batch_size=batch_size,
         shuffle=False,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=use_pin_memory,
         collate_fn=robust_collate_fn,
     )
 
@@ -964,7 +995,7 @@ def create_car_dataset(
         batch_size=batch_size,
         shuffle=False,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=use_pin_memory,
         collate_fn=robust_collate_fn,
     )
 

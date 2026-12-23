@@ -31,7 +31,7 @@ __all__ = [
     "robust_collate_fn",
 ]
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 __author__ = "Diego Vega"
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())

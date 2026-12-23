@@ -99,10 +99,13 @@ class TestClusteringAnalyzer:
             np.array([-1, 0, 0, 1, 1], dtype=np.int32),
             np.array([9, 0, 0, 1, 1], dtype=np.int32),
         ) == pytest.approx(0.8)
-        assert fast_purity_calculation.py_func(
-            np.array([-1, 0, 0, 1, 1], dtype=np.int32),
-            np.array([9, 0, 0, 1, 1], dtype=np.int32),
-        ) == pytest.approx(0.8)
+        assert (
+            fast_purity_calculation(
+                np.array([], dtype=np.int32),
+                np.array([], dtype=np.int32),
+            )
+            == 0.0
+        )
 
     @pytest.mark.unit
     def test_cluster_methods_compare_best_and_summary(self) -> None:

@@ -264,12 +264,14 @@ class DimensionalityReducer:
                 logging.debug(f"Trial failed for {method}: {exc}")
                 return -1.0
 
-        sampler = optuna.samplers.TPESampler(
-            seed=self.seed,
-            n_startup_trials=max(10, self.optimizer_trials // 5),
-            multivariate=True,
-            constant_liar=True,
-        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)
+            sampler = optuna.samplers.TPESampler(
+                seed=self.seed,
+                n_startup_trials=max(10, self.optimizer_trials // 5),
+                multivariate=True,
+                constant_liar=True,
+            )
         study = optuna.create_study(
             direction="maximize",
             sampler=sampler,

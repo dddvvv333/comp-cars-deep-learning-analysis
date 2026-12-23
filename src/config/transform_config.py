@@ -9,10 +9,11 @@ from __future__ import annotations
 import ast
 import logging
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from torchvision import transforms
+import torch
+from torchvision.transforms import v2
 
 from src.defaults import (
     DEFAULT_AUGMENT,
@@ -56,6 +57,12 @@ class TransformConfig:
     normalize: bool = DEFAULT_NORMALIZE
     use_bbox: bool = DEFAULT_USE_BBOX
     augment: bool = DEFAULT_AUGMENT
+    _cached_transform: v2.Compose | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
+    _cached_key: tuple[Any, ...] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         """Validate parameters immediately after construction."""
@@ -82,48 +89,57 @@ class TransformConfig:
         if self.augment is not None and not isinstance(self.augment, bool):
             raise ValueError("augment must be a boolean")
 
-    def _get_transforms(self) -> transforms.Compose:
-        """Build and return the composed transform pipeline.
+    def _get_transforms(self) -> v2.Compose:
+        """Build (or return cached) composed transform pipeline.
 
         Returns:
-            Composed torchvision transform pipeline.
+            Composed torchvision v2 transform pipeline.
         """
+        key: tuple[Any, ...] = (
+            self.grayscale,
+            tuple(self.resize) if self.resize is not None else None,
+            self.normalize,
+            self.augment,
+        )
+        if self._cached_transform is not None and self._cached_key == key:
+            return self._cached_transform
+
         transform_list: list[Any] = []
 
         if self.grayscale:
-            transform_list.append(transforms.Grayscale(num_output_channels=3))
+            transform_list.append(v2.Grayscale(num_output_channels=3))
 
         if self.resize is not None:
-            transform_list.append(transforms.Resize(self.resize))
+            transform_list.append(v2.Resize(self.resize))
 
         if self.augment:
             transform_list.extend(
                 [
-                    transforms.RandomHorizontalFlip(p=0.3),
-                    transforms.RandomApply(
+                    v2.RandomHorizontalFlip(p=0.3),
+                    v2.RandomApply(
                         [
-                            transforms.RandomRotation(
+                            v2.RandomRotation(
                                 degrees=DEFAULT_ROTATION_DEGREES,
-                                interpolation=transforms.InterpolationMode.BILINEAR,
+                                interpolation=v2.InterpolationMode.BILINEAR,
                             )
                         ],
                         p=0.3,
                     ),
-                    transforms.RandomApply(
+                    v2.RandomApply(
                         [
-                            transforms.RandomAffine(
+                            v2.RandomAffine(
                                 degrees=0,
                                 translate=(0.03, 0.03),
                                 scale=(0.97, 1.03),
                                 shear=None,
-                                interpolation=transforms.InterpolationMode.BILINEAR,
+                                interpolation=v2.InterpolationMode.BILINEAR,
                             )
                         ],
                         p=0.3,
                     ),
-                    transforms.RandomApply(
+                    v2.RandomApply(
                         [
-                            transforms.ColorJitter(
+                            v2.ColorJitter(
                                 brightness=DEFAULT_COLOR_JITTER_BRIGHTNESS,
                                 contrast=DEFAULT_COLOR_JITTER_CONTRAST,
                                 saturation=DEFAULT_COLOR_JITTER_SATURATION,
@@ -132,18 +148,18 @@ class TransformConfig:
                         ],
                         p=0.5,
                     ),
-                    transforms.RandomApply(
-                        [transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 0.5))],
+                    v2.RandomApply(
+                        [v2.GaussianBlur(kernel_size=3, sigma=(0.1, 0.5))],
                         p=0.3,
                     ),
                 ]
             )
 
-        transform_list.append(transforms.ToTensor())
+        transform_list.extend([v2.ToImage(), v2.ToDtype(torch.float32, scale=True)])
 
         if self.augment:
             transform_list.append(
-                transforms.RandomErasing(
+                v2.RandomErasing(
                     p=DEFAULT_RANDOM_ERASING_P,
                     scale=(0.02, 0.08),
                     ratio=(0.5, 2.0),
@@ -154,14 +170,17 @@ class TransformConfig:
         if self.normalize:
             if self.grayscale:
                 transform_list.append(
-                    transforms.Normalize(mean=GRAYSCALE_MEAN, std=GRAYSCALE_STD)
+                    v2.Normalize(mean=GRAYSCALE_MEAN, std=GRAYSCALE_STD)
                 )
             else:
                 transform_list.append(
-                    transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD)
+                    v2.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD)
                 )
 
-        return transforms.Compose(transform_list)
+        composed = v2.Compose(transform_list)
+        self._cached_transform = composed
+        self._cached_key = key
+        return composed
 
     def _apply_bbox_crop(
         self,
@@ -268,7 +287,12 @@ class TransformConfig:
                 image = self._apply_bbox_crop(image, bbox)
 
             transform = self._get_transforms()
-            return transform(image)
+            result = transform(image)
+            if not isinstance(result, torch.Tensor):
+                raise TypeError(
+                    f"Unsupported image type for transform: {type(image).__name__}"
+                )
+            return result
 
         except Exception as exc:
             error_msg = (

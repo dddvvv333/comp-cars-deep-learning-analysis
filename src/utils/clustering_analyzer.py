@@ -12,12 +12,10 @@ import multiprocessing as mp
 import warnings
 from typing import Any
 
-import hdbscan
 import numpy as np
 import optuna
 import pandas as pd
-from numba import jit
-from sklearn.cluster import DBSCAN, OPTICS, AgglomerativeClustering
+from sklearn.cluster import DBSCAN, HDBSCAN, OPTICS, AgglomerativeClustering
 from sklearn.metrics import (
     adjusted_rand_score,
     calinski_harabasz_score,
@@ -25,6 +23,7 @@ from sklearn.metrics import (
     normalized_mutual_info_score,
     silhouette_score,
 )
+from sklearn.metrics.cluster import contingency_matrix
 from sklearn.neighbors import NearestNeighbors
 
 from .io_utils import to_numpy
@@ -35,12 +34,11 @@ warnings.filterwarnings("ignore")
 logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 
-@jit(nopython=True)
 def fast_purity_calculation(
     cluster_labels: np.ndarray,
     true_labels: np.ndarray,
 ) -> float:
-    """Compute clustering purity using Numba acceleration.
+    """Compute clustering purity using a sparse contingency matrix.
 
     Args:
         cluster_labels: Cluster assignments (noise labeled ``-1`` is ignored).
@@ -49,29 +47,23 @@ def fast_purity_calculation(
     Returns:
         Purity score in ``[0, 1]``.
     """
-    cluster_labels = cluster_labels.astype(np.int32)
-    true_labels = true_labels.astype(np.int32)
+    cluster_labels = np.asarray(cluster_labels, dtype=np.int32)
+    true_labels = np.asarray(true_labels, dtype=np.int32)
 
-    unique_clusters = np.unique(cluster_labels)
     total_samples = len(cluster_labels)
-    correct_assignments = 0
+    if total_samples == 0:
+        return 0.0
 
-    for cluster_id in unique_clusters:
-        if cluster_id == -1:
-            continue
+    valid_mask = cluster_labels != -1
+    if not np.any(valid_mask):
+        return 0.0
 
-        mask = cluster_labels == cluster_id
-        cluster_true_labels = true_labels[mask]
-
-        if len(cluster_true_labels) > 0:
-            unique_true = np.unique(cluster_true_labels)
-            max_count = 0
-            for val in unique_true:
-                count = int(np.sum(cluster_true_labels == val))
-                if count > max_count:
-                    max_count = count
-            correct_assignments += max_count
-
+    matrix = contingency_matrix(
+        true_labels[valid_mask],
+        cluster_labels[valid_mask],
+        sparse=True,
+    )
+    correct_assignments = int(matrix.max(axis=0).sum())
     return float(correct_assignments / total_samples)
 
 
@@ -212,7 +204,7 @@ class ClusteringAnalyzer:
         if method == "dbscan":
             return DBSCAN(n_jobs=self.n_jobs, **params)
         if method == "hdbscan":
-            return hdbscan.HDBSCAN(**params, core_dist_n_jobs=self.n_jobs)
+            return HDBSCAN(**params, n_jobs=self.n_jobs)
         if method == "optics":
             return OPTICS(n_jobs=self.n_jobs, **params)
         if method == "agglomerative":
@@ -234,54 +226,61 @@ class ClusteringAnalyzer:
         Returns:
             Best hyperparameter dictionary found by Optuna.
         """
+        param_ranges: dict[str, Any]
+        if method == "dbscan":
+            param_ranges = self._get_dbscan_params_range()
+        elif method == "hdbscan":
+            param_ranges = self._get_hdbscan_params_range()
+        elif method == "optics":
+            param_ranges = self._get_optics_params_range()
+        elif method == "agglomerative":
+            param_ranges = self._get_agglomerative_params_range()
+        else:
+            raise ValueError(f"Unknown method: {method}")
 
         def objective(trial: Any) -> float:
             try:
                 if method == "dbscan":
-                    db_ranges = self._get_dbscan_params_range()
                     params: dict[str, Any] = {
-                        "eps": trial.suggest_float("eps", *db_ranges["eps"]),
+                        "eps": trial.suggest_float("eps", *param_ranges["eps"]),
                         "min_samples": trial.suggest_int(
-                            "min_samples", *db_ranges["min_samples"]
+                            "min_samples", *param_ranges["min_samples"]
                         ),
                     }
                 elif method == "hdbscan":
-                    hdb_ranges = self._get_hdbscan_params_range()
                     params = {
                         "min_cluster_size": trial.suggest_int(
-                            "min_cluster_size", *hdb_ranges["min_cluster_size"]
+                            "min_cluster_size", *param_ranges["min_cluster_size"]
                         ),
                         "min_samples": trial.suggest_int(
-                            "min_samples", *hdb_ranges["min_samples"]
+                            "min_samples", *param_ranges["min_samples"]
                         ),
                         "cluster_selection_epsilon": trial.suggest_float(
                             "cluster_selection_epsilon",
-                            *hdb_ranges["cluster_selection_epsilon"],
+                            *param_ranges["cluster_selection_epsilon"],
                         ),
                         "cluster_selection_method": trial.suggest_categorical(
                             "cluster_selection_method",
-                            hdb_ranges["cluster_selection_method"],
+                            param_ranges["cluster_selection_method"],
                         ),
                     }
                 elif method == "optics":
-                    opt_ranges = self._get_optics_params_range()
                     params = {
                         "min_samples": trial.suggest_int(
-                            "min_samples", *opt_ranges["min_samples"]
+                            "min_samples", *param_ranges["min_samples"]
                         ),
-                        "xi": trial.suggest_float("xi", *opt_ranges["xi"]),
+                        "xi": trial.suggest_float("xi", *param_ranges["xi"]),
                         "min_cluster_size": trial.suggest_int(
-                            "min_cluster_size", *opt_ranges["min_cluster_size"]
+                            "min_cluster_size", *param_ranges["min_cluster_size"]
                         ),
                     }
                 elif method == "agglomerative":
-                    agg_ranges = self._get_agglomerative_params_range()
                     linkage = trial.suggest_categorical(
-                        "linkage", agg_ranges["linkage"]
+                        "linkage", param_ranges["linkage"]
                     )
                     distance_threshold = trial.suggest_float(
                         "distance_threshold",
-                        *agg_ranges["distance_threshold"],
+                        *param_ranges["distance_threshold"],
                     )
                     params = {
                         "distance_threshold": distance_threshold,
@@ -344,13 +343,15 @@ class ClusteringAnalyzer:
                 logging.warning(f"Trial failed for {method}: {exc}")
                 return -1.0
 
-        sampler = optuna.samplers.TPESampler(
-            seed=self.seed,
-            n_startup_trials=max(15, self.optimizer_trials // 4),
-            multivariate=True,
-            constant_liar=True,
-            n_ei_candidates=32,
-        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", optuna.exceptions.ExperimentalWarning)
+            sampler = optuna.samplers.TPESampler(
+                seed=self.seed,
+                n_startup_trials=max(15, self.optimizer_trials // 4),
+                multivariate=True,
+                constant_liar=True,
+                n_ei_candidates=32,
+            )
         study = optuna.create_study(
             direction="maximize",
             sampler=sampler,

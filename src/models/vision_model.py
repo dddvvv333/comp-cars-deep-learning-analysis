@@ -654,9 +654,11 @@ class MultiViewVisionModel(nn.Module):
                         torch.nn.utils.clip_grad_norm_(
                             self.model.parameters(), gradient_clip_value
                         )
-                        torch.nn.utils.clip_grad_norm_(
-                            self.head_layer.parameters(), gradient_clip_value
-                        )
+                        head_params = list(self.head_layer.parameters())
+                        if head_params:
+                            torch.nn.utils.clip_grad_norm_(
+                                head_params, gradient_clip_value
+                            )
                     scaler.step(optimizer)
                     scaler.update()
                 else:
@@ -665,9 +667,11 @@ class MultiViewVisionModel(nn.Module):
                         torch.nn.utils.clip_grad_norm_(
                             self.model.parameters(), gradient_clip_value
                         )
-                        torch.nn.utils.clip_grad_norm_(
-                            self.head_layer.parameters(), gradient_clip_value
-                        )
+                        head_params = list(self.head_layer.parameters())
+                        if head_params:
+                            torch.nn.utils.clip_grad_norm_(
+                                head_params, gradient_clip_value
+                            )
                     optimizer.step()
 
                 total_loss += loss.item()
