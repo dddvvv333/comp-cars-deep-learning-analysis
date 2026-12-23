@@ -14,7 +14,7 @@ from typing import Any
 import pandas as pd
 import scipy.io
 
-from src.defaults import (
+from src.config.defaults import (
     ATTRIBUTES_FILE,
     CAR_TYPE_FILE,
     DEFAULT_COLUMNS_TO_KEEP,

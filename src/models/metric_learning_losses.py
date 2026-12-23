@@ -16,7 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as functional
 from pytorch_metric_learning import distances, losses, miners, reducers
 
-from src.defaults import (
+from src.config.defaults import (
     DEFAULT_ARCFACE_MARGIN,
     DEFAULT_ARCFACE_SCALE,
     DEFAULT_CONTRASTIVE_MARGIN,

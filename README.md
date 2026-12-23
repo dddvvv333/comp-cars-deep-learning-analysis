@@ -44,13 +44,13 @@ The computationally expensive experiments ran on **Google Cloud Platform (GCP)**
 
 | GCP instance | CPU | RAM | GPU | Storage | Role in the pipeline |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **GPU-VM** | `n1-standard-4` (4 vCPUs) | 15 GB | NVIDIA Tesla T4 (16 GB VRAM) | 100 GB SSD | Supervised and multimodal fine-tuning (AMP, P × K sampling). |
-| **CPU-VM** | `c4-standard-16` (16 vCPUs) | 60 GB | N/A | 100 GB SSD | Dimensionality reduction (incremental PCA, t-SNE, UMAP) and clustering optimization with Optuna. |
+| **GPU-VM** | `n1-standard-4` (4 vCPUs) | 15 GB | NVIDIA Tesla T4 (16 GB VRAM) | 100 GB SSD | **Stage 1:** supervised and multimodal fine-tuning (AMP, P × K sampling) plus export of embeddings and split metadata (`labels.npy`, `split_metadata.json`). |
+| **CPU-VM** | `c4-standard-16` (16 vCPUs) | 60 GB | N/A | 100 GB SSD | **Stage 2:** standalone dimensionality reduction (incremental PCA, t-SNE, UMAP) and clustering optimization with Optuna (no GPU or DataLoader rebuild required). |
 
 **Main tools:**
 - **Deep Learning and ML:** PyTorch (with *Automatic Mixed Precision*, `AMP` and `GradScaler`), `pytorch-metric-learning`, Scikit-learn, UMAP-learn.
 - **Hyperparameter optimization:** Optuna (Bayesian *Tree-structured Parzen Estimator* sampler, `TPE`, and *Median Pruning*).
-- **Environment and data management:** Python 3.10, `uv` (package manager written in Rust), Pandas, JSON and CSV.
+- **Environment and data management:** Python 3.12+, `uv` (package manager written in Rust), Pandas, JSON and CSV.
 - **Version control:** Git and GitHub.
 
 ---
@@ -127,9 +127,9 @@ The results indicate that vehicle models can be identified in an unsupervised wa
 
 ## Repository structure
 
-- [`src/`](src): Core object-oriented modules (`config`, `data`, `models`, `pipeline`, `utils`).
-- [`scripts/`](scripts): Executable scripts for the fine-tuning and embeddings pipelines, extraction (`JSON → CSV`), statistical analysis and visualization.
-- [`configs/`](configs): Experimental configuration files in YAML (`resnet50_*.yaml`, `vitb32_*.yaml`, `clip.yaml`).
+- [`src/`](src): Core object-oriented modules (`config`, `data`, `models`, `clustering`, `pipeline`, `utils`).
+- [`scripts/`](scripts): Executable scripts for Stage 1 training/extraction, Stage 2 clustering, extraction (`JSON → CSV`), statistical analysis and visualization.
+- [`configs/`](configs): Stage-separated YAML files: `configs/training/*.yaml` (GPU fine-tuning and extraction) and `configs/clustering.yaml` (CPU dimensionality reduction and clustering).
 - [`tests/`](tests): Unit and integration tests.
 - [`pyproject.toml`](pyproject.toml) and [`uv.lock`](uv.lock): Project definition and dependency lock with `uv`.
 
@@ -140,7 +140,7 @@ The `results/`, `dataset/image/` and `.venv/` folders are not version-controlled
 ## Reproducible setup
 
 **Requirements:**
-- Python 3.10
+- Python 3.12+
 - [`uv`](https://github.com/astral-sh/uv)
 
 **Environment installation:**
@@ -152,11 +152,11 @@ uv sync
 **Main execution flow:**
 
 ```bash
-# 1) Supervised / multimodal fine-tuning (GPU-VM)
-uv run scripts/pipeline/finetuning.py
+# 1) Stage 1 — Supervised / multimodal fine-tuning & embedding export (GPU-VM)
+uv run scripts/pipeline/finetuning.py --config configs/training/clip.yaml
 
-# 2) Embeddings, dimensionality reduction and clustering with Optuna (CPU-VM)
-uv run scripts/pipeline/embeddings.py
+# 2) Stage 2 — Dimensionality reduction and clustering with Optuna (CPU-VM)
+uv run scripts/pipeline/embeddings.py --config configs/clustering.yaml
 
 # 3) Tabular extraction of results (JSON to CSV)
 uv run scripts/extraction/extract_vision_results.py

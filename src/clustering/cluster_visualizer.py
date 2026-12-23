@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from matplotlib import image as mpimg
 
-from .io_utils import to_numpy
+from src.utils.io_utils import to_numpy
 
 __all__ = ["ClusterVisualizer"]
 
@@ -78,7 +78,11 @@ class ClusterVisualizer:
         self.label_encoder = label_encoder
         self.seed = int(seed)
         self.cluster_analysis = self._analyze_cluster_purity()
-        self.model_names = self.label_encoder.classes_
+        self.model_names: np.ndarray = np.asarray(
+            label_encoder.classes_
+            if hasattr(label_encoder, "classes_")
+            else label_encoder
+        )
 
         logging.info(
             f"ClusterVisualizer initialized: {len(self.embeddings)} embeddings, "
@@ -367,12 +371,17 @@ class ClusterVisualizer:
                 images = sample.get("images")
             elif hasattr(sample, "images"):
                 images = sample.images
-            elif isinstance(sample, (tuple, list)) and len(sample) >= 2:
-                image_paths = sample[1]
-                if isinstance(image_paths, (list, tuple)) and len(image_paths) > 0:
-                    img_np = self._load_image_from_path(image_paths[0])
-                elif isinstance(image_paths, str):
-                    img_np = self._load_image_from_path(image_paths)
+            elif isinstance(sample, str):
+                img_np = self._load_image_from_path(sample)
+            elif isinstance(sample, (tuple, list)):
+                if len(sample) >= 2:
+                    image_paths = sample[1]
+                    if isinstance(image_paths, (list, tuple)) and len(image_paths) > 0:
+                        img_np = self._load_image_from_path(image_paths[0])
+                    elif isinstance(image_paths, str):
+                        img_np = self._load_image_from_path(image_paths)
+                elif len(sample) == 1 and isinstance(sample[0], str):
+                    img_np = self._load_image_from_path(sample[0])
 
             if img_np is None and images is not None:
                 img = images[0] if isinstance(images, list) else images
@@ -747,10 +756,11 @@ class ClusterVisualizer:
         for cls, stats in self.class_cluster_map.items():
             if stats["n_clusters"] <= 1:
                 continue
+            idx = int(cls)
             name = (
-                self.label_encoder.classes_[int(cls)]
-                if hasattr(self.label_encoder, "classes_")
-                else str(cls)
+                str(self.model_names[idx])
+                if 0 <= idx < len(self.model_names)
+                else f"Class_{idx}"
             )
             rows.append(
                 {

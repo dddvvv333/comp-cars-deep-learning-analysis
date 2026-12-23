@@ -12,14 +12,11 @@ from sklearn.manifold import TSNE
 from sklearn.metrics import adjusted_rand_score, silhouette_score
 from tqdm import tqdm
 
-import src.models.vision_model
 from scripts.common import resolve_repo_path
-from src.config.transform_config import create_standard_transform
 from src.data.car_dataset import create_car_dataset
+from src.data.transforms import create_standard_transform
 from src.models.clip_model import create_clip_model
 from src.models.vision_model import create_vision_model
-
-src.models.vision_model.DEFAULT_WEIGHTS_FILENAME = "vision_model.pth"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

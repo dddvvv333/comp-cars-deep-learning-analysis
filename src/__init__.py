@@ -1,44 +1,84 @@
 """CompCars deep learning vehicle analysis package.
 
-Provides computer-vision and multimodal models for vehicle classification,
-fine-tuning, embedding analysis, and clustering on the CompCars dataset.
+Organizes the two-stage workflow into clear domain subpackages:
 
 Subpackages:
-    config: Image transformation configuration and defaults.
-    data: Dataset builders and PyTorch dataset wrappers.
-    models: Vision, CLIP, and metric-learning model components.
-    pipeline: End-to-end fine-tuning and embeddings pipelines.
-    utils: Clustering, dimensionality reduction, visualization, and I/O tools.
+    config: Project defaults and stage-aware YAML configuration loaders.
+    data: Dataset builders, PyTorch dataset wrappers, and image transforms.
+    models: Vision, CLIP, and metric-learning model components (Stage 1).
+    clustering: Dimensionality reduction, clustering, and visualization (Stage 2).
+    pipeline: Stage 1 (GPU training/extraction) and Stage 2 (CPU clustering).
+    utils: Pure I/O, array conversion, and JSON serialization helpers.
 """
 
 from __future__ import annotations
 
 import logging
 
-from . import config, data, models, pipeline, utils
-from .config import TransformConfig, create_standard_transform
-from .data import CarDataset, DataFrameMaker, create_car_dataset
-from .models import MultiViewVisionModel, create_vision_model
-from .pipeline import EmbeddingsPipeline, FineTuningPipeline
+from . import clustering, config, data, models, pipeline, utils
+from .clustering import (
+    ClusteringAnalyzer,
+    ClusterVisualizer,
+    DimensionalityReducer,
+)
+from .config import (
+    ConfigError,
+    load_clustering_config,
+    load_training_config,
+    load_yaml_config,
+    merge_stage_configs,
+)
+from .data import (
+    CarDataset,
+    DataFrameMaker,
+    TransformConfig,
+    create_car_dataset,
+    create_standard_transform,
+)
+from .models import (
+    MultiViewCLIPModel,
+    MultiViewVisionModel,
+    create_clip_model,
+    create_vision_model,
+)
+from .pipeline import (
+    EmbeddingsPipeline,
+    FineTuningPipeline,
+    create_embeddings_pipeline,
+    create_finetuning_pipeline,
+)
 
 __all__ = [
     "CarDataset",
+    "ClusterVisualizer",
+    "ClusteringAnalyzer",
+    "ConfigError",
     "DataFrameMaker",
+    "DimensionalityReducer",
     "EmbeddingsPipeline",
     "FineTuningPipeline",
+    "MultiViewCLIPModel",
     "MultiViewVisionModel",
     "TransformConfig",
+    "clustering",
     "config",
     "create_car_dataset",
+    "create_clip_model",
+    "create_embeddings_pipeline",
+    "create_finetuning_pipeline",
     "create_standard_transform",
     "create_vision_model",
     "data",
+    "load_clustering_config",
+    "load_training_config",
+    "load_yaml_config",
+    "merge_stage_configs",
     "models",
     "pipeline",
     "utils",
 ]
 
-__version__ = "1.0.2"
+__version__ = "2.0.0"
 __author__ = "Diego Vega"
 __email__ = "diegovega2000@live.com"
 __description__ = "Vehicle analysis with deep learning using the CompCars dataset"

@@ -1,6 +1,7 @@
 """Data package for the CompCars project.
 
-Exports dataset builders, custom PyTorch datasets, and sampler wrappers.
+Exports dataset builders, custom PyTorch datasets, sampler wrappers, and image
+transformation utilities.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from .dataframe_maker import (
     DataFrameMaker,
     create_compcars_dataset,
 )
+from .transforms import TransformConfig, create_standard_transform
 
 __all__ = [
     "CarDataset",
@@ -26,12 +28,14 @@ __all__ = [
     "CompCarsDatasetError",
     "DataFrameMaker",
     "MPerClassSamplerWrapper",
+    "TransformConfig",
     "create_car_dataset",
     "create_compcars_dataset",
+    "create_standard_transform",
     "robust_collate_fn",
 ]
 
-__version__ = "1.0.2"
+__version__ = "2.0.0"
 __author__ = "Diego Vega"
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())

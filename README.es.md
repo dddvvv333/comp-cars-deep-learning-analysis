@@ -43,13 +43,13 @@ Los experimentos computacionalmente costosos se ejecutaron en **Google Cloud Pla
 
 | Instancia en GCP | CPU | Memoria RAM | GPU | Almacenamiento | Rol en el pipeline |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **GPU-VM** | `n1-standard-4` (4 vCPUs) | 15 GB | NVIDIA Tesla T4 (16 GB VRAM) | 100 GB SSD | *Fine-tuning* supervisado y multimodal (AMP, muestreo P × K). |
-| **CPU-VM** | `c4-standard-16` (16 vCPUs) | 60 GB | N/A | 100 GB SSD | Reducción de dimensionalidad (PCA incremental, t-SNE, UMAP) y optimización de *clustering* con Optuna. |
+| **GPU-VM** | `n1-standard-4` (4 vCPUs) | 15 GB | NVIDIA Tesla T4 (16 GB VRAM) | 100 GB SSD | **Etapa 1:** *fine-tuning* supervisado y multimodal (AMP, muestreo P × K) y exportación de *embeddings* y metadatos de partición (`labels.npy`, `split_metadata.json`). |
+| **CPU-VM** | `c4-standard-16` (16 vCPUs) | 60 GB | N/A | 100 GB SSD | **Etapa 2:** reducción de dimensionalidad (PCA incremental, t-SNE, UMAP) y optimización de *clustering* con Optuna de forma independiente (sin GPU ni reconstruir DataLoaders). |
 
 **Herramientas principales:**
 - **Deep Learning y ML:** PyTorch (con *Automatic Mixed Precision*, `AMP` y `GradScaler`), `pytorch-metric-learning`, Scikit-learn, UMAP-learn.
 - **Optimización de hiperparámetros:** Optuna (muestreador bayesiano *Tree-structured Parzen Estimator*, `TPE`, y *Median Pruning*).
-- **Gestión de entorno y datos:** Python 3.10, `uv` (gestor de paquetes escrito en Rust), Pandas, JSON y CSV.
+- **Gestión de entorno y datos:** Python 3.12+, `uv` (gestor de paquetes escrito en Rust), Pandas, JSON y CSV.
 - **Control de versiones:** Git y GitHub.
 
 ---
@@ -126,9 +126,9 @@ Los resultados indican que es posible identificar modelos de vehículos de forma
 
 ## Estructura del repositorio
 
-- [`src/`](src): Módulos centrales orientados a objetos (`config`, `data`, `models`, `pipeline`, `utils`).
-- [`scripts/`](scripts): Scripts ejecutables para los *pipelines* de *fine-tuning* y *embeddings*, extracción (`JSON → CSV`), análisis estadístico y visualización.
-- [`configs/`](configs): Archivos de configuración experimental en YAML (`resnet50_*.yaml`, `vitb32_*.yaml`, `clip.yaml`).
+- [`src/`](src): Módulos centrales orientados a objetos (`config`, `data`, `models`, `clustering`, `pipeline`, `utils`).
+- [`scripts/`](scripts): Scripts ejecutables para Etapa 1 (entrenamiento/extracción), Etapa 2 (*clustering*), extracción (`JSON → CSV`), análisis estadístico y visualización.
+- [`configs/`](configs): Archivos YAML separados por etapa: `configs/training/*.yaml` (entrenamiento y extracción en GPU) y `configs/clustering.yaml` (reducción y *clustering* en CPU).
 - [`tests/`](tests): Pruebas unitarias y de integración.
 - [`pyproject.toml`](pyproject.toml) y [`uv.lock`](uv.lock): Definición del proyecto y bloqueo de dependencias con `uv`.
 
@@ -139,7 +139,7 @@ Las carpetas `results/`, `dataset/image/` y `.venv/` no se versionan; los result
 ## Configuración reproducible
 
 **Requisitos:**
-- Python 3.10
+- Python 3.12+
 - [`uv`](https://github.com/astral-sh/uv)
 
 **Instalación del entorno:**
@@ -151,11 +151,11 @@ uv sync
 **Flujo de ejecución principal:**
 
 ```bash
-# 1) Ajuste fino supervisado / multimodal (GPU-VM)
-uv run scripts/pipeline/finetuning.py
+# 1) Etapa 1 — Ajuste fino supervisado / multimodal y exportación de embeddings (GPU-VM)
+uv run scripts/pipeline/finetuning.py --config configs/training/clip.yaml
 
-# 2) Embeddings, reducción de dimensionalidad y clustering con Optuna (CPU-VM)
-uv run scripts/pipeline/embeddings.py
+# 2) Etapa 2 — Reducción de dimensionalidad y clustering con Optuna (CPU-VM)
+uv run scripts/pipeline/embeddings.py --config configs/clustering.yaml
 
 # 3) Extracción tabular de resultados (JSON a CSV)
 uv run scripts/extraction/extract_vision_results.py

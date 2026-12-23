@@ -50,14 +50,3 @@ patience: 25                            # Epochs to wait without improvement
 # Optimization enhancements
 gradient_clip_value: 0.5                # Max norm for gradient clipping
 use_amp: true                           # Automatic Mixed Precision (true/false)
-
-# Embeddings analysis
-reducer_trials: 50                      # Hyperparameter search trials
-reducer_methods: ["pca", "umap", "tsne"]  # Options: "pca", "umap", "tsne"
-clustering_trials: 200                  # Hyperparameter search trials
-# Options: "dbscan", "hdbscan", "optics", "agglomerative"
-clustering_methods: ["dbscan", "hdbscan", "optics", "agglomerative"]
-n_jobs: -1                              # Number of parallel jobs (-1 for all cores)
-use_incremental: true                   # Compute metrics in mini-batches to save memory
-generate_visualizations: true           # Generate 2D/3D projection plots
-save_all_clusters: false                # Save raw cluster outputs for each trial

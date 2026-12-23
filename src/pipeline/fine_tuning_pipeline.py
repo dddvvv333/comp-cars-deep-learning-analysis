@@ -10,13 +10,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import torch
 from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
 
-from src.config.transform_config import create_standard_transform
-from src.data.car_dataset import create_car_dataset
-from src.defaults import (
+from src.config.defaults import (
     CLIP_DEFAULT_FINETUNING_PHASES,
     DEFAULT_BACKBONE_LR,
     DEFAULT_BATCH_SIZE,
@@ -50,10 +49,11 @@ from src.defaults import (
     DEFAULT_WEIGHT_DECAY,
     DEFAULT_WEIGHTS,
 )
+from src.data.car_dataset import create_car_dataset
+from src.data.transforms import create_standard_transform
 from src.models.clip_model import create_clip_model
 from src.models.metric_learning_losses import create_metric_learning_loss
 from src.models.vision_model import create_vision_model
-from src.utils.io_utils import archive_directory_to_zip
 from src.utils.json_utils import safe_json_dump
 
 warnings.filterwarnings("ignore")
@@ -125,7 +125,7 @@ class FineTuningPipeline:
         config: dict[str, Any],
         df: pd.DataFrame,
         experiment_name: str | None = None,
-        model_type: str = "vision",
+        model_type: str | None = None,
     ) -> None:
         """Initialize the fine-tuning pipeline.
 
@@ -133,14 +133,26 @@ class FineTuningPipeline:
             config: Pipeline configuration dictionary.
             df: DataFrame with dataset records.
             experiment_name: Optional experiment name.
-            model_type: Model type (``'vision'`` or ``'clip'``).
+            model_type: Model type (``'vision'``, ``'clip'``, ``'multimodal'``,
+                or ``'textual'``). Defaults to ``config['model_type']`` or
+                ``DEFAULT_MODEL_TYPE``.
         """
         self.config = config
         self.df = df
         self.experiment_name = (
             experiment_name or f"finetune_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         )
-        self.model_type = model_type
+        raw_type = model_type or str(config.get("model_type", DEFAULT_MODEL_TYPE))
+        self.model_type = (
+            "clip" if raw_type in ("clip", "multimodal", "textual") else "vision"
+        )
+        self.dataset_model_type = (
+            str(config.get("model_type", "multimodal"))
+            if self.model_type == "clip"
+            else str(config.get("model_type", DEFAULT_MODEL_TYPE))
+        )
+        if self.model_type == "clip" and self.dataset_model_type == "vision":
+            self.dataset_model_type = "multimodal"
         self.dataset_dict: dict[str, Any] | None = None
         self.model: Any = None
         self.results: dict[str, Any] = {
@@ -148,7 +160,10 @@ class FineTuningPipeline:
             "experiment_name": self.experiment_name,
             "start_time": datetime.now().isoformat(),
         }
-        logging.info(f"Initialized FineTuningPipeline: {self.experiment_name}")
+        logging.info(
+            f"Initialized FineTuningPipeline: {self.experiment_name} "
+            f"(model_type={self.model_type})"
+        )
 
     def create_dataset(self) -> None:
         """Create the dataset and DataLoaders with percentage-based splits."""
@@ -193,7 +208,7 @@ class FineTuningPipeline:
             class_granularity=self.config.get(
                 "class_granularity", DEFAULT_CLASS_GRANULARITY
             ),
-            model_type=self.config.get("model_type", DEFAULT_MODEL_TYPE),
+            model_type=self.dataset_model_type,
             description_include=self.config.get(
                 "description_include", DEFAULT_DESCRIPTION_INCLUDE
             ),
@@ -570,17 +585,31 @@ class FineTuningPipeline:
         self.results["finetuning"] = {"training_history": training_history}
         return training_history
 
-    def save_results(self, save_dir: str | Path = "results") -> Path:
-        """Save experiment artifacts and compress them into a ZIP archive.
+    def save_results(
+        self,
+        save_dir: str | Path = "results",
+        *,
+        output_dir: str | Path | None = None,
+    ) -> Path:
+        """Save Stage 1 experiment artifacts to a plain directory.
+
+        Writes extracted embeddings, model checkpoint, training history, and
+        self-contained validation split metadata (``labels.npy`` and
+        ``split_metadata.json``) so Stage 2 CPU clustering can run without
+        reconstructing PyTorch DataLoaders.
 
         Args:
-            save_dir: Base output directory.
+            save_dir: Base output directory when ``output_dir`` is omitted.
+            output_dir: Optional exact experiment output directory.
 
         Returns:
-            Path to the created ZIP archive.
+            Path to the experiment directory.
         """
-        save_dir = Path(save_dir)
-        experiment_dir = save_dir / self.experiment_name
+        experiment_dir = (
+            Path(output_dir)
+            if output_dir is not None
+            else Path(save_dir) / self.experiment_name
+        )
         experiment_dir.mkdir(parents=True, exist_ok=True)
         logging.info(f"Saving results to: {experiment_dir}")
 
@@ -607,6 +636,18 @@ class FineTuningPipeline:
         if self.model is not None:
             self.model.save_model(experiment_dir / "model.pth")
 
+        if self.dataset_dict is not None:
+            split_meta = self.dataset_dict["dataset"].get_split_metadata("val")
+            np.save(experiment_dir / "labels.npy", split_meta["labels"])
+            safe_json_dump(
+                {
+                    "split": split_meta["split"],
+                    "class_names": split_meta["class_names"],
+                    "samples": split_meta["samples"],
+                },
+                experiment_dir / "split_metadata.json",
+            )
+
         if "dataset_stats" in self.results:
             stats_flat: dict[str, Any] = {}
             for key, value in self.results["dataset_stats"].items():
@@ -623,16 +664,20 @@ class FineTuningPipeline:
                 experiment_dir / "dataset_stats.csv", index=False
             )
 
-        zip_path = archive_directory_to_zip(
-            experiment_dir,
-            save_dir / f"{self.experiment_name}.zip",
-            cleanup=True,
-        )
-        logging.info(f"Results saved to ZIP: {zip_path}")
-        return zip_path
+        logging.info(f"Results saved to directory: {experiment_dir}")
+        return experiment_dir
 
-    def run_full_pipeline(self) -> dict[str, Any]:
-        """Execute the full fine-tuning pipeline end to end.
+    def run_full_pipeline(
+        self,
+        save_dir: str | Path = "results",
+        *,
+        output_dir: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Execute the full Stage 1 fine-tuning and extraction pipeline.
+
+        Args:
+            save_dir: Base output directory when ``output_dir`` is omitted.
+            output_dir: Optional exact experiment output directory.
 
         Returns:
             Dictionary containing all results and summary metrics.
@@ -692,8 +737,8 @@ class FineTuningPipeline:
                 f"({improvement_percentage:.2f}%)"
             )
 
-            zip_path = self.save_results()
-            self.results["saved_to"] = str(zip_path)
+            saved_dir = self.save_results(save_dir=save_dir, output_dir=output_dir)
+            self.results["saved_to"] = str(saved_dir)
             return self.results
 
         except Exception as exc:
@@ -727,7 +772,7 @@ def create_finetuning_pipeline(
     config: dict[str, Any],
     df: pd.DataFrame,
     experiment_name: str | None = None,
-    model_type: str = "vision",
+    model_type: str | None = None,
 ) -> FineTuningPipeline:
     """Create a ``FineTuningPipeline`` with the given configuration.
 
@@ -735,7 +780,7 @@ def create_finetuning_pipeline(
         config: Pipeline configuration dictionary.
         df: DataFrame with dataset records.
         experiment_name: Optional experiment name.
-        model_type: Model type (``'vision'`` or ``'clip'``).
+        model_type: Optional model type override (defaults to ``config['model_type']``).
 
     Returns:
         Configured ``FineTuningPipeline`` instance.

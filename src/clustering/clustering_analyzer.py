@@ -26,7 +26,13 @@ from sklearn.metrics import (
 from sklearn.metrics.cluster import contingency_matrix
 from sklearn.neighbors import NearestNeighbors
 
-from .io_utils import to_numpy
+from src.config.defaults import (
+    DEFAULT_CLUSTERING_METHODS,
+    DEFAULT_CLUSTERING_TRIALS,
+    DEFAULT_N_JOBS,
+    DEFAULT_SEED,
+)
+from src.utils.io_utils import to_numpy
 
 __all__ = ["ClusteringAnalyzer", "fast_purity_calculation"]
 
@@ -87,10 +93,10 @@ class ClusteringAnalyzer:
         self,
         embeddings: Any,
         true_labels: Any,
-        seed: int = 3,
-        optimizer_trials: int = 50,
+        seed: int = DEFAULT_SEED,
+        optimizer_trials: int = DEFAULT_CLUSTERING_TRIALS,
         available_methods: list[str] | None = None,
-        n_jobs: int = -1,
+        n_jobs: int = DEFAULT_N_JOBS,
     ) -> None:
         """Initialize the clustering analyzer.
 
@@ -103,7 +109,7 @@ class ClusteringAnalyzer:
             n_jobs: CPU cores for parallelism (``-1`` uses all minus one).
         """
         if available_methods is None:
-            available_methods = ["dbscan", "hdbscan", "optics", "agglomerative"]
+            available_methods = list(DEFAULT_CLUSTERING_METHODS)
 
         self.embeddings = to_numpy(embeddings, np.float32)
         self.true_labels = to_numpy(true_labels, np.int32)

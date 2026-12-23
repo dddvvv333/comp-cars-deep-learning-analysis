@@ -1,20 +1,37 @@
 """Configuration package for the CompCars project.
 
-Exports transform configuration classes and factory functions.
+Exports project-wide defaults and stage-aware YAML configuration loaders.
 """
 
 from __future__ import annotations
 
 import logging
 
-from .transform_config import TransformConfig, create_standard_transform
+from . import defaults
+from .loader import (
+    CLUSTERING_ONLY_KEYS,
+    DEPRECATED_CONFIG_KEYS,
+    TRAINING_ONLY_KEYS,
+    ConfigError,
+    load_clustering_config,
+    load_training_config,
+    load_yaml_config,
+    merge_stage_configs,
+)
 
 __all__ = [
-    "TransformConfig",
-    "create_standard_transform",
+    "CLUSTERING_ONLY_KEYS",
+    "DEPRECATED_CONFIG_KEYS",
+    "TRAINING_ONLY_KEYS",
+    "ConfigError",
+    "defaults",
+    "load_clustering_config",
+    "load_training_config",
+    "load_yaml_config",
+    "merge_stage_configs",
 ]
 
-__version__ = "1.0.2"
+__version__ = "2.0.0"
 __author__ = "Diego Vega"
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())

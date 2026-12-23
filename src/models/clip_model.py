@@ -18,7 +18,7 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 from transformers import CLIPModel, CLIPProcessor, get_linear_schedule_with_warmup
 
-from src.defaults import (
+from src.config.defaults import (
     CLIP_CONFIGS,
     DEFAULT_BATCH_SIZE,
     DEFAULT_FINETUNE_EPOCHS,

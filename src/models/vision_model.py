@@ -22,7 +22,7 @@ from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from src.defaults import (
+from src.config.defaults import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_FINETUNE_EPOCHS,
     DEFAULT_NUM_WORKERS,

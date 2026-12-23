@@ -1,4 +1,4 @@
-# ResNet-50 metric learning configuration
+# ViT-B/32 metric learning configuration
 
 # Dataset
 views: ["front", "rear"]                # Options: "front", "rear"
@@ -18,15 +18,15 @@ oneshot_ratio: 1.0                      # Ratio of one-shot classes to include
 # Model
 model_type: "vision"                    # Options: "vision", "textual", "multimodal"
 # Supported families: resnet*, densenet*, efficientnet*, vit*, swin*
-model_name: "resnet50"
+model_name: "vit_b_32"
 weights: "IMAGENET1K_V1"                # Pre-trained torchvision weights to load
 objective: "metric_learning"            # Options: "classification", "metric_learning", "CLIP"
 
 # Training pipeline
 sampling_strategy: "pk"                 # Options: "standard", "pk"
-batch_size: 128                         # Batch size for DataLoader
+batch_size: 64                          # Batch size for DataLoader
 p_classes: 16                           # Number of classes per batch (for PK sampler)
-k_samples: 8                            # Number of instances per class (for PK sampler)
+k_samples: 4                            # Number of instances per class (for PK sampler)
 num_workers: 2                          # Number of parallel workers
 pin_memory: true                        # Pin memory for faster GPU transfer
 device: "cuda"                          # Options: "cuda", "cpu"
@@ -34,7 +34,7 @@ device: "cuda"                          # Options: "cuda", "cpu"
 # Fine-tuning algorithm
 finetune_epochs: 120                    # Maximum epochs for fine-tuning
 # Options: "triplet", "contrastive", "arcface", "ntxent", "multisimilarity", "multi_similarity"
-finetune_criterion: "triplet"
+finetune_criterion: "multisimilarity"
 finetune_backbone_lr: 1.0e-6            # Learning rate for the feature extractor
 finetune_head_lr: 0.0                   # Learning rate for the projection head (if applies)
 finetune_optimizer_weight_decay: 1.0e-2  # L2 regularization factor
@@ -43,23 +43,12 @@ finetune_optimizer_weight_decay: 1.0e-2  # L2 regularization factor
 use_scheduler: true                     # Enable LR scheduler (true/false)
 # Options: "cosine_warmup", "reduce_on_plateau" (else CosineAnnealingLR)
 scheduler_type: "cosine_warmup"
-warmup_epochs: 25                       # Epochs for LR warmup
+warmup_epochs: 20                       # Epochs for LR warmup
 
 # Early stopping
 use_early_stopping: true                # Enable early stopping (true/false)
-patience: 30                            # Epochs to wait without improvement
+patience: 25                            # Epochs to wait without improvement
 
 # Optimization enhancements
 gradient_clip_value: 1.0                # Max norm for gradient clipping
 use_amp: true                           # Automatic Mixed Precision (true/false)
-
-# Embeddings analysis
-reducer_trials: 50                      # Hyperparameter search trials
-reducer_methods: ["pca", "umap", "tsne"]  # Options: "pca", "umap", "tsne"
-clustering_trials: 200                  # Hyperparameter search trials
-# Options: "dbscan", "hdbscan", "optics", "agglomerative"
-clustering_methods: ["dbscan", "hdbscan", "optics", "agglomerative"]
-n_jobs: -1                              # Number of parallel jobs (-1 for all cores)
-use_incremental: true                   # Compute metrics in mini-batches to save memory
-generate_visualizations: true           # Generate 2D/3D projection plots
-save_all_clusters: false                # Save raw cluster outputs for each trial

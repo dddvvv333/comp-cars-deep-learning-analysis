@@ -22,8 +22,7 @@ from pytorch_metric_learning.samplers import MPerClassSampler
 from sklearn.preprocessing import LabelEncoder
 from torch.utils.data import DataLoader, Dataset, default_collate
 
-from src.config.transform_config import create_standard_transform
-from src.defaults import (
+from src.config.defaults import (
     CLASS_GRANULARITY_OPTIONS,
     DEFAULT_BATCH_SIZE,
     DEFAULT_CLASS_GRANULARITY,
@@ -46,6 +45,8 @@ from src.defaults import (
     ERROR_INVALID_MODEL_TYPE,
     MODEL_TYPES,
 )
+
+from .transforms import create_standard_transform
 
 __all__ = [
     "CarDataset",
@@ -604,6 +605,55 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         if self.current_split == "test":
             return self.test_samples
         raise ValueError(f"Invalid split: '{self.current_split}'")
+
+    def get_split_metadata(self, split: str = "val") -> dict[str, Any]:
+        """Return labels, class names, and sample paths for a dataset split.
+
+        Designed to persist Stage 1 split metadata so Stage 2 CPU clustering
+        can run without reconstructing ``CarDataset`` or PyTorch DataLoaders.
+
+        Args:
+            split: Target split (``'train'``, ``'val'``, or ``'test'``).
+
+        Returns:
+            Dictionary with ``split``, ``labels`` (``np.ndarray``),
+            ``class_names`` (``list[str]``), and ``samples``
+            (``list[list[Any]]`` of ``[class_label_str, image_paths]``).
+
+        Raises:
+            ValueError: If ``split`` is not valid.
+        """
+        if split == "train":
+            samples = self.train_samples
+        elif split == "val":
+            samples = self.val_samples
+        elif split == "test":
+            samples = self.test_samples
+        else:
+            raise ValueError(f"split must be 'train', 'val' or 'test', got: '{split}'")
+
+        use_full_encoder = split == "test" and self.include_oneshot_in_test
+        encoder = self.label_encoder_full if use_full_encoder else self.label_encoder
+        labels: list[int] = []
+        serialized_samples: list[list[Any]] = []
+        for class_key, image_paths in samples:
+            label_str = self._format_class_key(class_key)
+            if class_key in self._regular_classes_set:
+                labels.append(self._train_label_map[label_str])
+            elif use_full_encoder:
+                labels.append(self._full_label_map[label_str])
+            else:
+                raise ValueError(
+                    f"One-shot class {class_key} encountered outside the test split"
+                )
+            serialized_samples.append([label_str, list(image_paths)])
+
+        return {
+            "split": split,
+            "labels": np.asarray(labels, dtype=np.int64),
+            "class_names": [str(cls) for cls in encoder.classes_],
+            "samples": serialized_samples,
+        }
 
     def __len__(self) -> int:
         """Return the number of samples in the active split.

@@ -37,7 +37,7 @@ __all__ = [
     "create_vision_model",
 ]
 
-__version__ = "1.0.2"
+__version__ = "2.0.0"
 __author__ = "Diego Vega"
 
 logging.getLogger(__name__).addHandler(logging.NullHandler())

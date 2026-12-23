@@ -14,14 +14,21 @@ from typing import Any
 
 import numpy as np
 import optuna
-import torch
 import umap
 from sklearn.decomposition import PCA, IncrementalPCA
 from sklearn.manifold import TSNE, trustworthiness
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
-from .io_utils import to_numpy
+from src.config.defaults import (
+    DEFAULT_N_JOBS,
+    DEFAULT_REDUCER_BATCH_SIZE,
+    DEFAULT_REDUCER_METHODS,
+    DEFAULT_REDUCER_TRIALS,
+    DEFAULT_SEED,
+    DEFAULT_USE_INCREMENTAL,
+)
+from src.utils.io_utils import to_numpy
 
 __all__ = ["DimensionalityReducer"]
 
@@ -49,12 +56,12 @@ class DimensionalityReducer:
         self,
         embeddings: Any,
         labels: Any,
-        seed: int = 3,
-        optimizer_trials: int = 50,
+        seed: int = DEFAULT_SEED,
+        optimizer_trials: int = DEFAULT_REDUCER_TRIALS,
         available_methods: list[str] | None = None,
-        use_incremental: bool = True,
-        n_jobs: int = -1,
-        batch_size: int = 1000,
+        use_incremental: bool = DEFAULT_USE_INCREMENTAL,
+        n_jobs: int = DEFAULT_N_JOBS,
+        batch_size: int = DEFAULT_REDUCER_BATCH_SIZE,
     ) -> None:
         """Initialize the dimensionality reducer.
 
@@ -69,7 +76,7 @@ class DimensionalityReducer:
             batch_size: Batch size for incremental processing.
         """
         if available_methods is None:
-            available_methods = ["pca", "umap", "tsne"]
+            available_methods = list(DEFAULT_REDUCER_METHODS)
 
         raw_embeddings = to_numpy(embeddings, np.float32)
         self.labels = to_numpy(labels, np.int32)
@@ -85,9 +92,6 @@ class DimensionalityReducer:
 
         self.results: dict[str, np.ndarray] = {}
         self.best_params: dict[str, dict[str, Any]] = {}
-
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
 
         logging.info(
             f"DimensionalityReducer initialized: {self.embeddings.shape[0]} samples, "

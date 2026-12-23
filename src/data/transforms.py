@@ -15,7 +15,7 @@ from typing import Any
 import torch
 from torchvision.transforms import v2
 
-from src.defaults import (
+from src.config.defaults import (
     DEFAULT_AUGMENT,
     DEFAULT_COLOR_JITTER_BRIGHTNESS,
     DEFAULT_COLOR_JITTER_CONTRAST,

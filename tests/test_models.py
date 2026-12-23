@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 
 import src.models as models_pkg
-from src.defaults import DEFAULT_ARCFACE_SCALE, DEFAULT_CONTRASTIVE_MARGIN
+from src.config.defaults import DEFAULT_ARCFACE_SCALE, DEFAULT_CONTRASTIVE_MARGIN
 from src.models import (
     ArcFaceLossWrapper,
     CLIPLoss,

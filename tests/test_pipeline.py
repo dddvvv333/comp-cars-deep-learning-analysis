@@ -1,23 +1,25 @@
-"""Offline unit tests for ``src.pipeline``."""
+"""Offline unit tests for Stage 1 & Stage 2 pipelines and CLI scripts."""
 
 from __future__ import annotations
 
 import json
-import zipfile
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
 
 import src.pipeline as pipeline_pkg
+from scripts.pipeline import embeddings as embeddings_cli
+from scripts.pipeline import finetuning as finetuning_cli
+from src.clustering.clustering_analyzer import ClusteringAnalyzer
 from src.models.clip_model import CLIPModel, CLIPProcessor
 from src.models.vision_model import models as tv_models
 from src.pipeline import (
     EmbeddingsPipeline,
     EmbeddingsPipelineError,
-    FineTuningPipeline,
     FineTuningPipelineError,
     create_embeddings_pipeline,
     create_finetuning_pipeline,
@@ -25,8 +27,41 @@ from src.pipeline import (
 from tests.conftest import DummyCLIPBackbone, DummyCLIPProcessor, DummyVisionBackbone
 
 
+def _clustering_config(**overrides: Any) -> dict[str, Any]:
+    """Return a minimal Stage 2 CPU clustering config for unit tests."""
+    cfg: dict[str, Any] = {
+        "seed": 3,
+        "reducer_methods": ["pca"],
+        "clustering_methods": ["agglomerative"],
+        "reducer_trials": 1,
+        "clustering_trials": 2,
+        "generate_visualizations": True,
+    }
+    cfg.update(overrides)
+    return cfg
+
+
+def _fake_analysis(n_samples: int) -> dict[str, Any]:
+    """Return deterministic mocked reduction/clustering payload."""
+    return {
+        "reduction": {"best_method": "pca", "best_embeddings_shape": [n_samples, 2]},
+        "clustering": {
+            "best_method": "agglomerative",
+            "comparison_df": [
+                {
+                    "method": "agglomerative",
+                    "adjusted_rand_score": 0.5,
+                    "silhouette_score": 0.4,
+                    "calinski_harabasz_score": 10.0,
+                    "normalized_mutual_info": 0.6,
+                }
+            ],
+        },
+    }
+
+
 class TestFineTuningPipeline:
-    """Verify vision and CLIP fine-tuning pipelines offline."""
+    """Verify Stage 1 (GPU) vision and CLIP fine-tuning pipelines offline."""
 
     @pytest.mark.unit
     def test_errors_before_setup(self, synthetic_dataset_df: pd.DataFrame) -> None:
@@ -48,14 +83,14 @@ class TestFineTuningPipeline:
         "scheduler_type",
         ["cosine_warmup", "reduce_on_plateau", "cosine"],
     )
-    def test_vision_metric_learning_pipeline_run(
+    def test_vision_metric_learning_pipeline_exports_plain_dir(
         self,
         monkeypatch: pytest.MonkeyPatch,
         synthetic_dataset_df: pd.DataFrame,
         tmp_path: Path,
         scheduler_type: str,
     ) -> None:
-        """Run full vision metric-learning pipeline with mocked backbone."""
+        """Stage 1 exports a self-contained plain directory (no ZIP)."""
         monkeypatch.setattr(
             tv_models,
             "get_model",
@@ -91,8 +126,21 @@ class TestFineTuningPipeline:
         pipeline.extract_baseline_embeddings()
         pipeline.run_finetuning()
         pipeline.extract_finetuned_embeddings()
-        zip_path = pipeline.save_results(tmp_path)
-        assert zip_path.exists()
+        out_dir = pipeline.save_results(tmp_path)
+
+        assert out_dir.is_dir()
+        for name in (
+            "config.json",
+            "results.json",
+            "baseline_embeddings.pt",
+            "finetuned_embeddings.pt",
+            "labels.npy",
+            "split_metadata.json",
+            "training_history.pt",
+            "model.pth",
+            "dataset_stats.csv",
+        ):
+            assert (out_dir / name).exists(), f"Missing Stage 1 artifact: {name}"
 
     @pytest.mark.unit
     def test_vision_classification_and_mismatched_loss(
@@ -114,8 +162,8 @@ class TestFineTuningPipeline:
             "min_images": 5,
             "image_size": [16, 16],
             "batch_size": 4,
-            "train_ratio": 0.6,
-            "val_ratio": 0.2,
+            "train_ratio": 0.4,
+            "val_ratio": 0.4,
             "test_ratio": 0.2,
             "finetune_epochs": 1,
             "warmup_epochs": 0,
@@ -125,7 +173,7 @@ class TestFineTuningPipeline:
             "device": "cpu",
         }
         pipeline = create_finetuning_pipeline(
-            config, synthetic_dataset_df, "cls_exp", "vision"
+            config, synthetic_dataset_df, "cls_exp"
         )
         pipeline.create_dataset()
         pipeline.create_model()
@@ -138,25 +186,20 @@ class TestFineTuningPipeline:
             pipeline.run_finetuning()
 
     @pytest.mark.unit
-    def test_clip_pipeline_full_execution(
+    def test_clip_pipeline_auto_detects_model_type(
         self,
         monkeypatch: pytest.MonkeyPatch,
         synthetic_dataset_df: pd.DataFrame,
         dummy_clip_components: tuple[DummyCLIPBackbone, DummyCLIPProcessor],
         tmp_path: Path,
     ) -> None:
-        """Run full CLIP phased fine-tuning pipeline offline."""
+        """``create_finetuning_pipeline`` infers CLIP from ``config['model_type']``."""
         backbone, processor = dummy_clip_components
         monkeypatch.setattr(
             CLIPModel, "from_pretrained", lambda *args, **kwargs: backbone
         )
         monkeypatch.setattr(
             CLIPProcessor, "from_pretrained", lambda *args, **kwargs: processor
-        )
-        monkeypatch.setattr(
-            FineTuningPipeline,
-            "save_results",
-            lambda self, save_dir=tmp_path: tmp_path / f"{self.experiment_name}.zip",
         )
         config: dict[str, Any] = {
             "model_name": "clip-vit-base-patch32",
@@ -182,49 +225,38 @@ class TestFineTuningPipeline:
             },
         }
         pipeline = create_finetuning_pipeline(
-            config, synthetic_dataset_df, "clip_exp", "clip"
+            config, synthetic_dataset_df, "clip_exp"
         )
-        results = pipeline.run_full_pipeline()
+        assert pipeline.model_type == "clip"
+        assert pipeline.dataset_model_type == "multimodal"
+        out_dir = tmp_path / "clip_stage1"
+        results = pipeline.run_full_pipeline(output_dir=out_dir)
         assert results["summary"]["metric_name"] == "recall@1"
+        assert results["saved_to"] == str(out_dir)
+        assert (out_dir / "labels.npy").exists()
+        assert (out_dir / "split_metadata.json").exists()
 
 
 class TestEmbeddingsPipeline:
-    """Verify embeddings loading, analysis, comparison, and archiving."""
-
-    def _base_config(self) -> dict[str, Any]:
-        return {
-            "views": ["front"],
-            "min_images": 5,
-            "train_ratio": 0.5,
-            "val_ratio": 0.25,
-            "test_ratio": 0.25,
-            "batch_size": 4,
-            "num_workers": 0,
-            "seed": 3,
-            "reducer_methods": ["pca"],
-            "clustering_methods": ["agglomerative"],
-            "reducer_trials": 2,
-            "clustering_trials": 2,
-            "generate_visualizations": True,
-        }
+    """Verify Stage 2 (CPU) embeddings loading, analysis, and plain-dir outputs."""
 
     @pytest.mark.unit
-    def test_error_paths_before_loading(
-        self,
-        synthetic_dataset_df: pd.DataFrame,
-        tmp_path: Path,
-    ) -> None:
+    def test_error_paths_before_loading(self, tmp_path: Path) -> None:
         """Verify guard clauses raise ``EmbeddingsPipelineError``."""
-        pipeline = create_embeddings_pipeline(
-            self._base_config(), synthetic_dataset_df, "err_exp"
-        )
+        pipeline = create_embeddings_pipeline(_clustering_config(), experiment_name="e")
         assert "EmbeddingsPipeline" in str(pipeline)
         assert "baseline=no" in repr(pipeline)
 
+        with pytest.raises(EmbeddingsPipelineError, match="At least one"):
+            pipeline.load_embeddings_from_files()
         with pytest.raises(EmbeddingsPipelineError):
             pipeline.load_embeddings_from_files(tmp_path / "missing.pt")
         with pytest.raises(EmbeddingsPipelineError):
-            pipeline.load_embeddings_from_zip(tmp_path / "missing.zip")
+            pipeline.load_embeddings_from_files(
+                finetuned_embeddings_path=tmp_path / "missing_ft.npy"
+            )
+        with pytest.raises(EmbeddingsPipelineError):
+            pipeline.load_from_experiment_dir(tmp_path / "missing_dir")
         with pytest.raises(EmbeddingsPipelineError):
             pipeline.analyze_baseline_embeddings()
         with pytest.raises(EmbeddingsPipelineError):
@@ -232,214 +264,331 @@ class TestEmbeddingsPipeline:
         with pytest.raises(EmbeddingsPipelineError):
             pipeline.compare_results()
         with pytest.raises(EmbeddingsPipelineError):
-            pipeline.load_results_from_zip(tmp_path / "missing.zip")
+            pipeline.compare_with_saved_baseline(tmp_path / "baseline")
+        with pytest.raises(EmbeddingsPipelineError, match="no dataset DataFrame"):
+            pipeline.create_dataset_for_labels()
+        with pytest.raises(EmbeddingsPipelineError, match="Invalid mode"):
+            pipeline.run_experiment_dir(tmp_path, mode="invalid")
 
     @pytest.mark.unit
-    def test_file_and_zip_comparative_analysis(
+    def test_stage1_to_stage2_handoff_without_dataset_df(
         self,
         monkeypatch: pytest.MonkeyPatch,
         synthetic_dataset_df: pd.DataFrame,
         tmp_path: Path,
     ) -> None:
-        """Run full comparative analysis from files and ZIP archives."""
-        pipeline = create_embeddings_pipeline(
-            self._base_config(), synthetic_dataset_df, "emb_exp"
+        """Stage 2 runs end-to-end with ``df=None`` from Stage 1 outputs."""
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda n, weights: DummyVisionBackbone(feature_dim=8),
         )
-        pipeline.create_dataset_for_labels()
-        assert pipeline.baseline_labels is not None
-        n_val = len(pipeline.baseline_labels)
-
-        base_emb = torch.randn(n_val, 8)
-        ft_emb = base_emb + 0.5
-        base_path = tmp_path / "baseline_embeddings.pt"
-        ft_path = tmp_path / "finetuned_embeddings.pt"
-        bad_ft_path = tmp_path / "bad_ft.pt"
-        torch.save(base_emb, base_path)
-        torch.save(ft_emb, ft_path)
-        torch.save(torch.randn(n_val + 1, 8), bad_ft_path)
-
-        with pytest.raises(EmbeddingsPipelineError, match="do not match"):
-            pipeline.load_embeddings_from_files(base_path, bad_ft_path)
-
-        fake_analysis = {
-            "reduction": {"best_method": "pca", "best_embeddings_shape": [n_val, 2]},
-            "clustering": {
-                "best_method": "agglomerative",
-                "comparison_df": [
-                    {
-                        "method": "agglomerative",
-                        "adjusted_rand_score": 0.5,
-                        "silhouette_score": 0.4,
-                        "calinski_harabasz_score": 10.0,
-                        "normalized_mutual_info": 0.6,
-                    }
-                ],
-            },
+        stage1_dir = tmp_path / "stage1"
+        stage2_dir = tmp_path / "stage2"
+        train_cfg: dict[str, Any] = {
+            "model_name": "resnet18",
+            "objective": "classification",
+            "finetune_criterion": "CrossEntropyLoss",
+            "views": ["front"],
+            "min_images": 5,
+            "image_size": [16, 16],
+            "batch_size": 4,
+            "train_ratio": 0.4,
+            "val_ratio": 0.4,
+            "test_ratio": 0.2,
+            "finetune_epochs": 1,
+            "warmup_epochs": 0,
+            "use_scheduler": False,
+            "use_early_stopping": False,
+            "use_amp": False,
+            "device": "cpu",
         }
-        monkeypatch.setattr(
-            EmbeddingsPipeline,
-            "_analyze_embeddings",
-            lambda self, embeddings, labels, phase: fake_analysis,
+        ft_pipeline = create_finetuning_pipeline(
+            train_cfg, synthetic_dataset_df, "handoff_exp"
         )
-        original_save = EmbeddingsPipeline.save_results
-        monkeypatch.setattr(
-            EmbeddingsPipeline,
-            "save_results",
-            lambda self, save_dir=tmp_path: original_save(self, tmp_path),
-        )
-
-        res_files = pipeline.run_full_analysis_from_files(base_path, ft_path)
-        assert "comparison" in res_files
-        res_base = pipeline.run_full_analysis_from_files(base_path)
-        assert "baseline_analysis" in res_base
-        res_ft = pipeline.run_finetuned_analysis_from_files(ft_path)
-        assert "finetuned_analysis" in res_ft
-
-        input_zip = tmp_path / "input.zip"
-        with zipfile.ZipFile(input_zip, "w") as zf:
-            zf.write(base_path, "baseline_embeddings.pt")
-            zf.write(ft_path, "finetuned_embeddings.pt")
-            zf.writestr("config.json", json.dumps({"seed": 3}))
-
-        assert "baseline_analysis" in pipeline.run_baseline_analysis_from_zip(input_zip)
-        assert "finetuned_analysis" in pipeline.run_finetuned_analysis_from_zip(
-            input_zip
-        )
-        assert "comparison" in pipeline.run_full_analysis_from_zip(input_zip)
-
-        saved_zip = Path(res_files["saved_to"])
-        loaded = pipeline.load_results_from_zip(saved_zip)
-        assert "baseline_analysis" in loaded
-
-        compared = pipeline.compare_saved_results(
-            saved_zip, saved_zip, save_comparison=False
-        )
-        assert "performance_improvement" in compared
-
-    @pytest.mark.unit
-    def test_embeddings_pipeline_analyze_real_pca_and_agglomerative(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        synthetic_dataset_df: pd.DataFrame,
-        tmp_path: Path,
-    ) -> None:
-        """Exercise ``_analyze_embeddings`` end-to-end with real PCA and clustering."""
-        from src.utils.clustering_analyzer import ClusteringAnalyzer
-
-        config = self._base_config()
-        config["reducer_trials"] = 1
-        config["clustering_trials"] = 2
-        pipeline = create_embeddings_pipeline(config, synthetic_dataset_df, "real_exp")
-        pipeline.create_dataset_for_labels()
-        assert pipeline.baseline_labels is not None
+        ft_pipeline.run_full_pipeline(output_dir=stage1_dir)
 
         monkeypatch.setattr(
             ClusteringAnalyzer,
             "_optimize_parameters",
             lambda self, method: {"distance_threshold": 0.5, "linkage": "ward"},
         )
-
-        embeddings = pipeline.baseline_labels.float().unsqueeze(1).repeat(1, 6) * 10.0
-        pipeline.baseline_embeddings = embeddings
-        result = pipeline.analyze_baseline_embeddings()
-        assert result["reduction"]["best_method"] == "pca"
-        assert "clustering" in result
-        assert "visualization" in result
-
-        saved_zip = pipeline.save_results(tmp_path)
-        assert saved_zip.exists()
-
-    @pytest.mark.unit
-    def test_embeddings_pipeline_missing_finetuned_paths(
-        self,
-        synthetic_dataset_df: pd.DataFrame,
-        tmp_path: Path,
-    ) -> None:
-        """Missing sibling baseline or fine-tuned embeddings raise errors."""
-        pipeline = create_embeddings_pipeline(
-            self._base_config(), synthetic_dataset_df, "ft_err"
+        emb_pipeline = create_embeddings_pipeline(
+            _clustering_config(), df=None, experiment_name="handoff_emb"
         )
-        ft_path = tmp_path / "finetuned_embeddings.pt"
-        torch.save(torch.randn(4, 4), ft_path)
-        with pytest.raises(EmbeddingsPipelineError, match="Baseline embeddings"):
-            pipeline.run_finetuned_analysis_from_files(ft_path)
-
-        base_only_zip = tmp_path / "base_only.zip"
-        base_path = tmp_path / "baseline_embeddings.pt"
-        torch.save(torch.randn(4, 4), base_path)
-        with zipfile.ZipFile(base_only_zip, "w") as zf:
-            zf.write(base_path, "baseline_embeddings.pt")
-        with pytest.raises(EmbeddingsPipelineError, match="fine-tuned"):
-            pipeline.run_finetuned_analysis_from_zip(base_only_zip)
-        with pytest.raises(EmbeddingsPipelineError, match="Fine-tuned"):
-            pipeline.run_comparative_analysis_from_zip(base_only_zip)
-
-        bad_results_zip = tmp_path / "bad_res.zip"
-        with zipfile.ZipFile(bad_results_zip, "w") as zf:
-            zf.writestr("results.json", json.dumps({}))
-        with pytest.raises(EmbeddingsPipelineError, match="baseline analysis"):
-            pipeline.compare_saved_results(
-                bad_results_zip, bad_results_zip, save_comparison=False
-            )
+        res = emb_pipeline.run_experiment_dir(
+            stage1_dir, output_dir=stage2_dir, mode="full"
+        )
+        assert res["dataset_info"]["source"] == "split_metadata.json"
+        assert "baseline_analysis" in res
+        assert "finetuned_analysis" in res
+        assert "comparison" in res
+        assert res["config"]["model_name"] == "resnet18"
+        assert (stage2_dir / "results.json").exists()
+        assert (stage2_dir / "labels.npy").exists()
+        assert (stage2_dir / "baseline_embeddings.npy").exists()
+        assert (stage2_dir / "finetuned_embeddings.npy").exists()
+        assert (stage2_dir / "performance_comparison.csv").exists()
 
     @pytest.mark.unit
-    def test_compare_saved_results_saves_files(
+    def test_legacy_dir_fallback_and_baseline_comparison(
         self,
         monkeypatch: pytest.MonkeyPatch,
         synthetic_dataset_df: pd.DataFrame,
         tmp_path: Path,
     ) -> None:
-        """``compare_saved_results`` writes JSON and CSV when requested."""
-        import src.pipeline.embeddings_pipeline as ep_mod
-
-        monkeypatch.setattr(ep_mod, "PROJECT_ROOT", tmp_path)
-        pipeline = create_embeddings_pipeline(
-            self._base_config(), synthetic_dataset_df, "cmp_save"
-        )
-        analysis = {
-            "reduction": {"best_method": "pca"},
-            "clustering": {
-                "best_method": "agglomerative",
-                "comparison_df": [
-                    {
-                        "method": "agglomerative",
-                        "adjusted_rand_score": 0.5,
-                        "silhouette_score": 0.4,
-                        "calinski_harabasz_score": 10.0,
-                        "normalized_mutual_info": 0.6,
-                    }
-                ],
+        """Legacy dirs without ``labels.npy`` fall back to ``df`` reconstruction."""
+        legacy_dir = tmp_path / "legacy_ft"
+        legacy_dir.mkdir()
+        probe = create_embeddings_pipeline(
+            {
+                "views": ["front"],
+                "min_images": 5,
+                "train_ratio": 0.5,
+                "val_ratio": 0.25,
+                "test_ratio": 0.25,
+                "seed": 3,
             },
-        }
-        payload = {"baseline_analysis": analysis, "finetuned_analysis": analysis}
-        res_zip = tmp_path / "res.zip"
-        with zipfile.ZipFile(res_zip, "w") as zf:
-            zf.writestr("results.json", json.dumps(payload))
-
-        comparison = pipeline.compare_saved_results(
-            res_zip, res_zip, save_comparison=True
+            df=synthetic_dataset_df,
         )
-        assert "performance_improvement" in comparison
-        assert (tmp_path / "results").exists()
+        probe.create_dataset_for_labels()
+        assert probe.baseline_labels is not None
+        n_val = len(probe.baseline_labels)
+
+        torch.save(torch.randn(n_val, 8), legacy_dir / "baseline_embeddings.pt")
+        torch.save(torch.randn(n_val, 8), legacy_dir / "finetuned_embeddings.pt")
+        (legacy_dir / "config.json").write_text(
+            json.dumps(
+                {
+                    "views": ["front"],
+                    "min_images": 5,
+                    "train_ratio": 0.5,
+                    "val_ratio": 0.25,
+                    "test_ratio": 0.25,
+                    "seed": 3,
+                    "save_all_clusters": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        monkeypatch.setattr(
+            EmbeddingsPipeline,
+            "_analyze_embeddings",
+            lambda self, embeddings, labels, phase: _fake_analysis(len(labels)),
+        )
+
+        base_out = tmp_path / "base_out"
+        base_pipe = create_embeddings_pipeline(
+            _clustering_config(), df=synthetic_dataset_df, experiment_name="base"
+        )
+        base_res = base_pipe.run_experiment_dir(
+            legacy_dir, output_dir=base_out, mode="baseline"
+        )
+        assert base_res["dataset_info"]["source"] == "legacy_car_dataset"
+        assert "save_all_clusters" not in base_res["config"]
+
+        ft_out = tmp_path / "ft_out"
+        ft_pipe = create_embeddings_pipeline(
+            _clustering_config(), df=synthetic_dataset_df, experiment_name="ft"
+        )
+        ft_res = ft_pipe.run_experiment_dir(
+            legacy_dir,
+            output_dir=ft_out,
+            mode="finetuned",
+            baseline_results_dir=base_out,
+        )
+        assert ft_res["analysis_type"] == "finetuned_only"
+        assert "comparison" in ft_res
+        assert "baseline_source" in ft_res["comparison"]
 
     @pytest.mark.unit
-    def test_missing_zip_entries_raise(
+    def test_file_based_methods_and_shape_mismatch(
         self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Standalone ``.npy`` file methods work without a DataFrame."""
+        rng = np.random.default_rng(7)
+        base = rng.standard_normal((10, 6)).astype(np.float32)
+        ft = base + 0.25
+        labels = np.repeat([0, 1], 5).astype(np.int64)
+
+        base_path = tmp_path / "baseline.npy"
+        ft_path = tmp_path / "finetuned.npy"
+        bad_ft_path = tmp_path / "bad_ft.npy"
+        labels_path = tmp_path / "labels.npy"
+        np.save(base_path, base)
+        np.save(ft_path, ft)
+        np.save(bad_ft_path, rng.standard_normal((12, 6)).astype(np.float32))
+        np.save(labels_path, labels)
+
+        monkeypatch.setattr(
+            EmbeddingsPipeline,
+            "_analyze_embeddings",
+            lambda self, embeddings, labels, phase: _fake_analysis(len(labels)),
+        )
+
+        pipeline = create_embeddings_pipeline(_clustering_config(), df=None)
+        with pytest.raises(EmbeddingsPipelineError, match="do not match"):
+            pipeline.load_embeddings_from_files(base_path, bad_ft_path)
+        with pytest.raises(EmbeddingsPipelineError, match="Labels file not found"):
+            pipeline.load_embeddings_from_files(
+                base_path, labels_path=tmp_path / "no_labels.npy"
+            )
+
+        assert "baseline_analysis" in pipeline.run_full_analysis_from_files(
+            base_path, labels_path=labels_path, output_dir=tmp_path / "out_base"
+        )
+        assert "finetuned_analysis" in pipeline.run_finetuned_analysis_from_files(
+            ft_path, labels_path=labels_path, output_dir=tmp_path / "out_ft"
+        )
+        assert "comparison" in pipeline.run_full_analysis_from_files(
+            base_path,
+            ft_path,
+            labels_path=labels_path,
+            output_dir=tmp_path / "out_full",
+        )
+
+
+class TestPipelineCLIs:
+    """Verify Stage 1 and Stage 2 CLI entrypoints."""
+
+    @pytest.mark.unit
+    def test_finetuning_cli_runs_and_handles_missing_dataset(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
         synthetic_dataset_df: pd.DataFrame,
         tmp_path: Path,
     ) -> None:
-        """Missing files inside ZIP archives raise ``EmbeddingsPipelineError``."""
-        empty_zip = tmp_path / "empty.zip"
-        with zipfile.ZipFile(empty_zip, "w") as zf:
-            zf.writestr("other.txt", "hello")
-
-        pipeline = create_embeddings_pipeline(
-            self._base_config(), synthetic_dataset_df, "zip_err"
+        """Stage 1 CLI loads validated YAML and exports artifacts."""
+        csv_path = tmp_path / "dataset.csv"
+        synthetic_dataset_df.to_csv(csv_path, index=False)
+        cfg_path = tmp_path / "train.yaml"
+        cfg_path.write_text(
+            "\n".join(
+                [
+                    "model_name: resnet18",
+                    "objective: classification",
+                    "finetune_criterion: CrossEntropyLoss",
+                    "views: ['front']",
+                    "min_images: 5",
+                    "image_size: [16, 16]",
+                    "batch_size: 4",
+                    "train_ratio: 0.6",
+                    "val_ratio: 0.2",
+                    "test_ratio: 0.2",
+                    "finetune_epochs: 1",
+                    "warmup_epochs: 0",
+                    "use_scheduler: false",
+                    "use_early_stopping: false",
+                    "use_amp: false",
+                    "device: cpu",
+                ]
+            ),
+            encoding="utf-8",
         )
-        with pytest.raises(EmbeddingsPipelineError, match="baseline_embeddings.pt"):
-            pipeline.load_embeddings_from_zip(empty_zip)
-        with pytest.raises(EmbeddingsPipelineError, match="results.json"):
-            pipeline.load_results_from_zip(empty_zip)
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda n, weights: DummyVisionBackbone(feature_dim=8),
+        )
+        out_dir = tmp_path / "cli_stage1"
+        code = finetuning_cli.main(
+            [
+                "--config",
+                str(cfg_path),
+                "--dataset",
+                str(csv_path),
+                "--output-dir",
+                str(out_dir),
+                "--device",
+                "cpu",
+            ]
+        )
+        assert code == 0
+        assert (out_dir / "labels.npy").exists()
+
+        missing_code = finetuning_cli.main(
+            ["--config", str(cfg_path), "--dataset", str(tmp_path / "nope.csv")]
+        )
+        assert missing_code == 1
+
+    @pytest.mark.unit
+    def test_embeddings_cli_single_and_batch(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        """Stage 2 CLI works in single-directory and batch modes."""
+        cfg_path = tmp_path / "clustering.yaml"
+        cfg_path.write_text(
+            "\n".join(
+                [
+                    "seed: 3",
+                    "reducer_methods: ['pca']",
+                    "reducer_trials: 1",
+                    "clustering_methods: ['agglomerative']",
+                    "clustering_trials: 1",
+                    "generate_visualizations: false",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        results_root = tmp_path / "models"
+        ft_dir = results_root / "resnet50" / "classification" / "finetuning" / "front"
+        ft_dir.mkdir(parents=True)
+        rng = np.random.default_rng(1)
+        np.save(ft_dir / "baseline_embeddings.npy", rng.standard_normal((8, 4)))
+        np.save(ft_dir / "finetuned_embeddings.npy", rng.standard_normal((8, 4)))
+        np.save(ft_dir / "labels.npy", np.repeat([0, 1], 4))
+        (ft_dir / "config.json").write_text(
+            json.dumps({"model_name": "resnet50"}), encoding="utf-8"
+        )
+
+        monkeypatch.setattr(
+            EmbeddingsPipeline,
+            "_analyze_embeddings",
+            lambda self, embeddings, labels, phase: _fake_analysis(len(labels)),
+        )
+
+        single_out = tmp_path / "single_out"
+        assert (
+            embeddings_cli.main(
+                [
+                    "--config",
+                    str(cfg_path),
+                    "--dataset",
+                    str(tmp_path / "missing.csv"),
+                    "--experiment-dir",
+                    str(ft_dir),
+                    "--output-dir",
+                    str(single_out),
+                ]
+            )
+            == 0
+        )
+        assert (single_out / "results.json").exists()
+
+        assert (
+            embeddings_cli.main(
+                [
+                    "--config",
+                    str(cfg_path),
+                    "--dataset",
+                    str(tmp_path / "missing.csv"),
+                    "--results-dir",
+                    str(results_root),
+                    "--models",
+                    "resnet50",
+                ]
+            )
+            == 0
+        )
+        batch_out = (
+            results_root / "resnet50" / "classification" / "embeddings" / "front"
+        )
+        assert (batch_out / "results.json").exists()
 
     @pytest.mark.unit
     def test_package_exports(self) -> None:

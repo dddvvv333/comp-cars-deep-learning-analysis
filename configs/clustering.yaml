@@ -1,0 +1,23 @@
+# Stage 2 (CPU) dimensionality reduction and clustering configuration
+# Applies to downstream embedding exploration across all trained experiments.
+
+# Reproducibility
+seed: 3                                 # Random seed for reproducibility
+
+# Dimensionality reduction
+reducer_trials: 50                      # Optuna trials per reduction method
+reducer_methods: ["pca", "umap", "tsne"]  # Options: "pca", "umap", "tsne"
+use_incremental: true                   # Use IncrementalPCA for large datasets
+
+# Clustering
+clustering_trials: 200                  # Optuna trials per clustering method
+# Options: "dbscan", "hdbscan", "optics", "agglomerative"
+clustering_methods: ["dbscan", "hdbscan", "optics", "agglomerative"]
+
+# Performance and resources
+n_jobs: -1                              # Parallel CPU jobs (-1 uses all cores - 1)
+
+# Visualization
+generate_visualizations: true           # Generate cluster image grid plots
+n_clusters_to_visualize: 3              # Number of clusters to display
+max_classes_per_cluster_viz: 8          # Max classes shown per mixed cluster

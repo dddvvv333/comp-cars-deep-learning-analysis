@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import shutil
-import zipfile
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-__all__ = ["archive_directory_to_zip", "to_numpy"]
+__all__ = ["load_embedding_array", "to_numpy"]
 
 
 def to_numpy(data: Any, dtype: Any) -> np.ndarray:
@@ -31,32 +29,41 @@ def to_numpy(data: Any, dtype: Any) -> np.ndarray:
     return np.asarray(data, dtype=dtype)
 
 
-def archive_directory_to_zip(
-    source_dir: Path,
-    zip_path: Path,
-    cleanup: bool = True,
-) -> Path:
-    """Compress all files in a directory into a ZIP archive.
+def load_embedding_array(path: str | Path, dtype: Any = np.float32) -> np.ndarray:
+    """Load a 2-D embedding matrix from a ``.npy`` or ``.pt``/``.pth`` file.
 
-    Archive entries are stored relative to ``source_dir.parent`` so the
-    top-level folder name is preserved.
+    Keeps PyTorch as a lazy local import so Stage 2 CPU workflows reading
+    ``.npy`` files do not need to load CUDA/PyTorch unless reading legacy
+    ``.pt`` tensors.
 
     Args:
-        source_dir: Directory whose contents will be archived.
-        zip_path: Destination path for the ZIP archive.
-        cleanup: Whether to delete ``source_dir`` after creating the archive.
+        path: Path to the embedding file.
+        dtype: Target NumPy dtype for the returned array.
 
     Returns:
-        Path to the created ZIP archive.
+        2-D NumPy embedding array of shape ``(N, D)``.
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist.
+        ValueError: If the file format is unsupported or the array is not 2-D.
     """
-    zip_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        for file_path in source_dir.rglob("*"):
-            if file_path.is_file():
-                arcname = file_path.relative_to(source_dir.parent)
-                zipf.write(file_path, arcname)
+    file_path = Path(path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Embedding file not found: {file_path}")
 
-    if cleanup and source_dir.exists():
-        shutil.rmtree(source_dir)
+    suffix = file_path.suffix.lower()
+    if suffix == ".npy":
+        raw: Any = np.load(file_path)
+    elif suffix in (".pt", ".pth"):
+        import torch
 
-    return zip_path
+        raw = torch.load(file_path, map_location="cpu")
+    else:
+        raise ValueError(f"Unsupported embedding file format: {file_path.suffix}")
+
+    array = to_numpy(raw, dtype)
+    if array.ndim != 2:
+        raise ValueError(
+            f"Expected 2-D embedding array in {file_path}, got shape {array.shape}"
+        )
+    return array
