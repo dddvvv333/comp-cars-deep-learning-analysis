@@ -1,7 +1,7 @@
-"""Metric learning loss functions and miners for the CompCars project.
+"""Metric learning loss functions for the CompCars project.
 
 Provides thin wrappers around ``pytorch_metric_learning`` losses, a
-bidirectional CLIP contrastive loss, and factory helpers for losses and miners.
+bidirectional CLIP contrastive loss, and a factory helper for losses.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any
 import torch
 import torch.nn as nn
 import torch.nn.functional as functional
-from pytorch_metric_learning import distances, losses, miners, reducers
+from pytorch_metric_learning import distances, losses, reducers
 
 from src.config.defaults import (
     DEFAULT_ARCFACE_MARGIN,
@@ -31,7 +31,6 @@ __all__ = [
     "NTXentLossWrapper",
     "TripletLossWrapper",
     "create_metric_learning_loss",
-    "create_miner",
 ]
 
 warnings.filterwarnings("ignore")
@@ -384,36 +383,3 @@ def create_metric_learning_loss(
         f"Unsupported loss type: '{loss_type}'. Choose from: 'triplet', "
         "'contrastive', 'arcface', 'ntxent', 'multisimilarity', 'clip'"
     )
-
-
-def create_miner(miner_type: str = "all", **kwargs: Any) -> Any:
-    """Build a hard-example miner for ``pytorch_metric_learning``.
-
-    Args:
-        miner_type: One of ``'all'``, ``'hard'``, ``'semihard'``,
-            ``'distance'``, ``'multisimilarity'``.
-        **kwargs: Extra keyword arguments forwarded to the miner constructor.
-
-    Returns:
-        Configured miner instance, or ``None`` for ``'all'`` or unknown types.
-    """
-    miner_type_lower = miner_type.lower()
-
-    if miner_type_lower == "all":
-        return None
-    if miner_type_lower == "hard":
-        return miners.BatchHardMiner()
-    if miner_type_lower == "semihard":
-        margin = kwargs.get("margin", DEFAULT_TRIPLET_MARGIN)
-        return miners.TripletMarginMiner(margin=margin, type_of_triplets="semihard")
-    if miner_type_lower == "distance":
-        cutoff = kwargs.get("cutoff", 0.5)
-        return miners.DistanceWeightedMiner(cutoff=cutoff)
-    if miner_type_lower == "multisimilarity":
-        epsilon = kwargs.get("epsilon", 0.1)
-        return miners.MultiSimilarityMiner(epsilon=epsilon)
-
-    logger.warning(
-        f"Unrecognized miner type '{miner_type}', falling back to None (all pairs)."
-    )
-    return None

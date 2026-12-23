@@ -2,7 +2,7 @@
 # Applies to downstream embedding exploration across all trained experiments.
 
 # Reproducibility
-seed: 3                                 # Random seed for reproducibility
+seed: 333                               # Random seed for reproducibility
 
 # Dimensionality reduction
 reducer_trials: 50                      # Optuna trials per reduction method

@@ -453,7 +453,7 @@ class ClusteringAnalyzer:
                     "adjusted_rand_score": float(metrics["adjusted_rand_score"]),
                 }
                 for key in (
-                    "normalized_mutual_info_score",
+                    "normalized_mutual_info",
                     "calinski_harabasz_score",
                     "davies_bouldin_score",
                     "purity",

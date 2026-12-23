@@ -29,5 +29,5 @@ __all__ = [
     "merge_stage_configs",
 ]
 
-__version__ = "2.2.0"
+__version__ = "2.2.1"
 __author__ = "Diego Vega"

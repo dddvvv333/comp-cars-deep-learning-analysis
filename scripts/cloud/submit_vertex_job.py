@@ -12,7 +12,7 @@ Example:
         --stage stage1 \
         --project my-gcp-project \
         --region us-central1 \
-        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:2.2.0 \
+        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:2.2.1 \
         --data-bucket compcars-dev-my-gcp-project-data \
         --artifacts-bucket compcars-dev-my-gcp-project-artifacts \
         --experiment-name resnet50_classification \
@@ -145,7 +145,7 @@ def build_custom_job_spec(
             config_path or DEFAULT_STAGE1_CONFIG,
             "--dataset",
             dataset_path,
-            "--output-dir",
+            "--save-dir",
             experiments_root,
             "--experiment-name",
             experiment_name,
@@ -169,7 +169,7 @@ def build_custom_job_spec(
             "--experiment-dir",
             resolved_exp_dir,
             "--output-dir",
-            results_root,
+            f"{results_root}/{experiment_name}",
         ]
 
     spec: dict[str, Any] = {

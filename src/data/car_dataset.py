@@ -8,9 +8,11 @@ one-shot classes, builds textual descriptions for multimodal models, and wraps
 from __future__ import annotations
 
 import copy
+import os
 import random
 import warnings
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -45,8 +47,12 @@ from src.config.defaults import (
     MODEL_TYPES,
 )
 from src.utils.logging import get_logger
+from src.utils.reproducibility import (
+    make_dataloader_worker_init_fn,
+    make_torch_generator,
+)
 
-from .transforms import create_standard_transform
+from .transforms import TransformConfig, create_standard_transform
 
 __all__ = [
     "CarDataset",
@@ -108,6 +114,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         description_include: str = DEFAULT_DESCRIPTION_INCLUDE,
         include_oneshot_in_test: bool = DEFAULT_ONESHOT,
         oneshot_ratio: float | None = DEFAULT_ONESHOT_RATIO,
+        data_root: str | Path | None = None,
     ) -> None:
         """Initialize the vehicle dataset with percentage-based splits.
 
@@ -125,6 +132,9 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             description_include: Text detail level for training descriptions.
             include_oneshot_in_test: Whether to add one-shot samples to test.
             oneshot_ratio: Fraction of one-shot samples to include in test.
+            data_root: Optional root directory used to resolve relative or
+                relocated ``image_path`` entries (falls back to
+                ``COMPCARS_DATA_ROOT`` env var).
 
         Raises:
             CarDatasetError: On configuration or data errors.
@@ -156,6 +166,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         self.description_include = description_include
         self.include_oneshot_in_test = include_oneshot_in_test
         self.oneshot_ratio = oneshot_ratio if oneshot_ratio is not None else 1.0
+        raw_data_root = (
+            data_root if data_root is not None else os.environ.get("COMPCARS_DATA_ROOT")
+        )
+        self.data_root: Path | None = Path(raw_data_root) if raw_data_root else None
         self.current_split: str | None = None
 
         total_ratio = train_ratio + val_ratio + test_ratio
@@ -401,26 +415,36 @@ class CarDataset(Dataset[dict[str, Any] | None]):
 
         has_type = "type" in self.df.columns
         types_iter = self.df["type"] if has_type else [""] * len(self.df)
+        has_bbox = "bbox" in self.df.columns
+        bbox_iter: Any = self.df["bbox"] if has_bbox else [None] * len(self.df)
         self._image_metadata: dict[str, dict[str, Any]] = {}
         self._class_view_paths: dict[Any, dict[str, list[str]]] = {}
         views_set = set(self.views)
 
-        for make, car_type, model, year, view, path in zip(
+        for make, car_type, model, year, view, path, bbox in zip(
             self.df["make"],
             types_iter,
             self.df["model"],
             self.df["released_year"],
             self.df["viewpoint"],
             self.df["image_path"],
+            bbox_iter,
             strict=True,
         ):
             if path not in self._image_metadata:
+                if isinstance(bbox, (list, tuple)):
+                    clean_bbox: Any = bbox
+                elif bbox is None or (isinstance(bbox, float) and np.isnan(bbox)):
+                    clean_bbox = None
+                else:
+                    clean_bbox = bbox
                 self._image_metadata[path] = {
                     "make": make,
                     "type": car_type,
                     "model": model,
                     "released_year": year,
                     "viewpoint": view,
+                    "bbox": clean_bbox,
                 }
             if view in views_set:
                 key: Any = (
@@ -638,10 +662,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         serialized_samples: list[list[Any]] = []
         for class_key, image_paths in samples:
             label_str = self._format_class_key(class_key)
-            if class_key in self._regular_classes_set:
-                labels.append(self._train_label_map[label_str])
-            elif use_full_encoder:
+            if use_full_encoder:
                 labels.append(self._full_label_map[label_str])
+            elif class_key in self._regular_classes_set:
+                labels.append(self._train_label_map[label_str])
             else:
                 raise ValueError(
                     f"One-shot class {class_key} encountered outside the test split"
@@ -678,6 +702,24 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             logger.error(f"Error loading sample {idx}: {exc}")
             return None
 
+    def _resolve_image_path(self, img_path: str) -> Path:
+        """Resolve an image path directly or relative to ``self.data_root``."""
+        path = Path(img_path)
+        if path.exists():
+            return path
+        if self.data_root is not None:
+            if not path.is_absolute():
+                candidate = self.data_root / path
+                if candidate.exists():
+                    return candidate
+            parts = path.parts
+            if "image" in parts:
+                idx = parts.index("image")
+                candidate = self.data_root.joinpath(*parts[idx:])
+                if candidate.exists():
+                    return candidate
+        return path
+
     def _load_sample(self, idx: int) -> dict[str, Any]:
         """Load and process a single sample from the active split.
 
@@ -694,10 +736,11 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         class_key, image_paths = samples[idx]
         label_str = self._format_class_key(class_key)
 
-        if class_key in self._regular_classes_set:
-            label = self._train_label_map[label_str]
-        elif self.current_split == "test" and self.include_oneshot_in_test:
+        use_full_encoder = self.current_split == "test" and self.include_oneshot_in_test
+        if use_full_encoder:
             label = self._full_label_map[label_str]
+        elif class_key in self._regular_classes_set:
+            label = self._train_label_map[label_str]
         else:
             raise ValueError(
                 f"One-shot class {class_key} encountered outside the test split"
@@ -705,15 +748,20 @@ class CarDataset(Dataset[dict[str, Any] | None]):
 
         images: list[Any] = []
         for img_path in image_paths:
+            resolved_path = self._resolve_image_path(img_path)
+            bbox = self._image_metadata.get(img_path, {}).get("bbox")
             try:
-                with Image.open(img_path) as img:
+                with Image.open(resolved_path) as img:
                     if img.mode != "RGB":
                         img = img.convert("RGB")
                     if self.transform:
-                        img = self.transform(img)
+                        if isinstance(self.transform, TransformConfig):
+                            img = self.transform(img, bbox=bbox)
+                        else:
+                            img = self.transform(img)
                     images.append(img)
             except Exception as exc:
-                logger.error(f"Error loading image {img_path}: {exc}")
+                logger.error(f"Error loading image {resolved_path}: {exc}")
                 raise
 
         images_tensor = images[0] if len(images) == 1 else torch.stack(images)
@@ -992,6 +1040,8 @@ def create_car_dataset(
     train_dataset.set_split("train")
 
     use_pin_memory = torch.cuda.is_available()
+    worker_init_fn = make_dataloader_worker_init_fn(seed)
+    generator = make_torch_generator(seed)
 
     train_sampler: MPerClassSamplerWrapper | None
     if sampling_strategy == "standard":
@@ -1003,6 +1053,8 @@ def create_car_dataset(
             num_workers=num_workers,
             pin_memory=use_pin_memory,
             collate_fn=robust_collate_fn,
+            worker_init_fn=worker_init_fn,
+            generator=generator,
         )
         logger.info(f"Train loader: standard shuffle, batch_size={batch_size}")
     else:
@@ -1019,6 +1071,7 @@ def create_car_dataset(
             num_workers=num_workers,
             pin_memory=use_pin_memory,
             collate_fn=robust_collate_fn,
+            worker_init_fn=worker_init_fn,
         )
         logger.info(
             f"Train loader: P x K sampling (MPerClassSampler), "
@@ -1035,6 +1088,7 @@ def create_car_dataset(
         num_workers=num_workers,
         pin_memory=use_pin_memory,
         collate_fn=robust_collate_fn,
+        worker_init_fn=worker_init_fn,
     )
 
     test_dataset = copy.deepcopy(base_dataset)
@@ -1047,6 +1101,7 @@ def create_car_dataset(
         num_workers=num_workers,
         pin_memory=use_pin_memory,
         collate_fn=robust_collate_fn,
+        worker_init_fn=worker_init_fn,
     )
 
     logger.info(

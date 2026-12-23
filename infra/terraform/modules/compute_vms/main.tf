@@ -44,6 +44,12 @@ variable "enable_gpu_vm" {
   default     = true
 }
 
+variable "gpu_vm_image" {
+  description = "Boot disk image family for the Stage 1 GPU VM."
+  type        = string
+  default     = "projects/deeplearning-platform-release/global/images/family/common-cu124-ubuntu-2204-py310"
+}
+
 variable "gpu_vm_machine_type" {
   description = "Machine type for the Stage 1 GPU VM."
   type        = string
@@ -146,7 +152,7 @@ resource "google_compute_instance" "gpu_vm" {
 
   boot_disk {
     initialize_params {
-      image = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2204-lts"
+      image = var.gpu_vm_image
       size  = var.gpu_vm_boot_disk_gb
       type  = "pd-balanced"
     }
@@ -178,7 +184,7 @@ resource "google_compute_instance" "gpu_vm" {
   }
 
   shielded_instance_config {
-    enable_secure_boot          = true
+    enable_secure_boot          = false
     enable_vtpm                 = true
     enable_integrity_monitoring = true
   }
@@ -197,6 +203,8 @@ resource "google_compute_instance" "gpu_vm" {
     artifact_registry_host = var.artifact_registry_host
     data_bucket            = var.data_bucket_name
     artifacts_bucket       = var.artifacts_bucket_name
+    has_data_disk          = var.gpu_vm_data_disk_gb > 0
+    data_disk_device_name  = "gpu-data"
   })
 }
 
@@ -252,7 +260,7 @@ resource "google_compute_instance" "cpu_vm" {
   }
 
   shielded_instance_config {
-    enable_secure_boot          = true
+    enable_secure_boot          = false
     enable_vtpm                 = true
     enable_integrity_monitoring = true
   }
@@ -271,6 +279,8 @@ resource "google_compute_instance" "cpu_vm" {
     artifact_registry_host = var.artifact_registry_host
     data_bucket            = var.data_bucket_name
     artifacts_bucket       = var.artifacts_bucket_name
+    has_data_disk          = var.cpu_vm_data_disk_gb > 0
+    data_disk_device_name  = "cpu-data"
   })
 }
 

@@ -96,7 +96,7 @@ __all__ = [
     "VIEWPOINT_MAPPING",
 ]
 
-DEFAULT_SEED: Final[int] = 3
+DEFAULT_SEED: Final[int] = 333
 
 IMAGENET_MEAN: Final[list[float]] = [0.485, 0.456, 0.406]
 IMAGENET_STD: Final[list[float]] = [0.229, 0.224, 0.225]
@@ -210,7 +210,7 @@ CLIP_CONFIGS: Final[dict[str, dict[str, str]]] = {
     "clip-vit-large-patch14": {"model_name": "openai/clip-vit-large-patch14"},
 }
 
-DEFAULT_FINETUNE_CRITERION: Final[str] = "ContrastiveLoss"
+DEFAULT_FINETUNE_CRITERION: Final[str] = "contrastive"
 DEFAULT_FINETUNE_OPTIMIZER_TYPE: Final[str] = "AdamW"
 DEFAULT_BACKBONE_LR: Final[float] = 1e-4
 DEFAULT_HEAD_LR: Final[float] = 1e-3

@@ -220,3 +220,65 @@ class TestGcsRsyncAndSync:
             == 0
         )
         assert _main(["upload", str(src_dir), "gs://bucket/out", "--dry-run"]) == 0
+
+    def test_sync_python_sdk_fallback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Falls back to google-cloud-storage SDK when CLIs are absent."""
+        import sys
+        import types
+
+        monkeypatch.setattr("src.utils.gcs.shutil.which", lambda _name: None)
+
+        store: dict[str, bytes] = {"data/file.txt": b"hello"}
+
+        class _FakeBlob:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+            def download_to_filename(self, path: str) -> None:
+                Path(path).write_bytes(store[self.name])
+
+            def upload_from_filename(self, path: str) -> None:
+                store[self.name] = Path(path).read_bytes()
+
+            def delete(self) -> None:
+                store.pop(self.name, None)
+
+        class _FakeBucket:
+            def blob(self, name: str) -> _FakeBlob:
+                return _FakeBlob(name)
+
+        class _FakeClient:
+            def bucket(self, _name: str) -> _FakeBucket:
+                return _FakeBucket()
+
+            def list_blobs(
+                self, _bucket: _FakeBucket, prefix: str = ""
+            ) -> list[_FakeBlob]:
+                return [
+                    _FakeBlob(name) for name in list(store) if name.startswith(prefix)
+                ]
+
+        fake_storage = types.SimpleNamespace(Client=_FakeClient)
+        fake_google_cloud = types.SimpleNamespace(storage=fake_storage)
+        monkeypatch.setitem(sys.modules, "google", types.SimpleNamespace())
+        monkeypatch.setitem(sys.modules, "google.cloud", fake_google_cloud)
+        monkeypatch.setitem(sys.modules, "google.cloud.storage", fake_storage)
+
+        dl_dir = tmp_path / "dl"
+        stale = dl_dir / "stale.txt"
+        dl_dir.mkdir()
+        stale.write_text("old", encoding="utf-8")
+
+        res_dl = sync_from_gcs("gs://bkt/data", dl_dir, delete_unmatched=True)
+        assert res_dl[0] == "python:google-cloud-storage"
+        assert (dl_dir / "file.txt").read_bytes() == b"hello"
+        assert not stale.exists()
+
+        up_dir = tmp_path / "up"
+        up_dir.mkdir()
+        (up_dir / "new.txt").write_bytes(b"world")
+        res_up = sync_to_gcs(up_dir, "gs://bkt/data", delete_unmatched=True)
+        assert res_up[0] == "python:google-cloud-storage"
+        assert store == {"data/new.txt": b"world"}

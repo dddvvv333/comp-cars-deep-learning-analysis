@@ -34,6 +34,8 @@ class TestBuildCustomJobSpec:
             "acceleratorCount": 1,
         }
         assert pool["containerSpec"]["args"][0] == "finetuning"
+        assert "--save-dir" in pool["containerSpec"]["args"]
+        assert "--output-dir" not in pool["containerSpec"]["args"]
         assert "/gcs/my-data/dataset.csv" in pool["containerSpec"]["args"]
         assert "/gcs/my-artifacts/experiments" in pool["containerSpec"]["args"]
         assert "cuda" in pool["containerSpec"]["args"]
@@ -67,7 +69,7 @@ class TestBuildCustomJobSpec:
             "/gcs/my-artifacts/experiments/clip_run"
             in pool["containerSpec"]["args"]
         )
-        assert "/gcs/my-artifacts/results" in pool["containerSpec"]["args"]
+        assert "/gcs/my-artifacts/results/clip_run" in pool["containerSpec"]["args"]
         assert "strategy" not in spec["scheduling"]
 
     def test_invalid_stage_or_negative_accelerator_raises(self) -> None:

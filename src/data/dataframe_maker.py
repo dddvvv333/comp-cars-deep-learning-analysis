@@ -172,12 +172,16 @@ class DataFrameMaker:
         self,
         image_path: Path,
         viewpoint_filter: set[int] | frozenset[int] = DEFAULT_VIEWPOINT_FILTER,
+        *,
+        relative_paths: bool = False,
     ) -> dict[str, Any] | None:
         """Process metadata for a single image.
 
         Args:
             image_path: Path to the image file.
             viewpoint_filter: Allowed viewpoint IDs.
+            relative_paths: When ``True``, store ``image_path`` relative to
+                ``self.base_path`` for portability across machines and cloud.
 
         Returns:
             Image metadata dictionary, or ``None`` if filtered out or invalid.
@@ -202,9 +206,14 @@ class DataFrameMaker:
             if viewpoint not in viewpoint_filter:
                 return None
 
+            stored_path = (
+                str(image_path.relative_to(self.base_path))
+                if relative_paths
+                else str(image_path)
+            )
             return {
                 "image_name": image_name.replace(".jpg", ""),
-                "image_path": str(image_path),
+                "image_path": stored_path,
                 "make_id": make_id,
                 "model_id": model_id,
                 "released_year": released_year,
@@ -252,12 +261,16 @@ class DataFrameMaker:
         self,
         viewpoint_filter: set[int] | frozenset[int] = DEFAULT_VIEWPOINT_FILTER,
         columns_to_keep: list[str] | None = None,
+        *,
+        relative_paths: bool = False,
     ) -> pd.DataFrame:
         """Build the full dataset by processing every image in the dataset tree.
 
         Args:
             viewpoint_filter: Viewpoint IDs to include.
             columns_to_keep: Columns to retain in the final DataFrame.
+            relative_paths: When ``True``, store ``image_path`` relative to
+                ``self.base_path``.
 
         Returns:
             Processed DataFrame.
@@ -276,7 +289,9 @@ class DataFrameMaker:
         dataset_list = []
 
         for image_path in self.images_folder.rglob("*.jpg"):
-            data = self._process_image_data(image_path, viewpoint_filter)
+            data = self._process_image_data(
+                image_path, viewpoint_filter, relative_paths=relative_paths
+            )
             if data:
                 dataset_list.append(data)
 
@@ -400,6 +415,8 @@ def create_compcars_dataset(
     base_path: str | Path,
     output_path: str | Path,
     viewpoint_filter: set[int] | frozenset[int] = DEFAULT_VIEWPOINT_FILTER,
+    *,
+    relative_paths: bool = False,
 ) -> pd.DataFrame:
     """Build and save a full CompCars CSV dataset in one call.
 
@@ -407,11 +424,15 @@ def create_compcars_dataset(
         base_path: Root directory of the CompCars dataset.
         output_path: Destination path for the output CSV.
         viewpoint_filter: Viewpoint IDs to include.
+        relative_paths: When ``True``, store ``image_path`` relative to
+            ``base_path``.
 
     Returns:
         Processed DataFrame.
     """
     maker = DataFrameMaker(base_path)
-    dataset = maker.build_dataset(viewpoint_filter=viewpoint_filter)
+    dataset = maker.build_dataset(
+        viewpoint_filter=viewpoint_filter, relative_paths=relative_paths
+    )
     maker.save_dataset(output_path)
     return dataset

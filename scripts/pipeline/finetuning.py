@@ -68,6 +68,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional compute device override.",
     )
+    parser.add_argument(
+        "--data-root",
+        default=None,
+        help=(
+            "Optional root directory for resolving relative or relocated image "
+            "paths (env: COMPCARS_DATA_ROOT)."
+        ),
+    )
+    parser.add_argument(
+        "--resume",
+        default=None,
+        help=(
+            "Checkpoint path to resume training from, or 'auto' to load "
+            "latest_checkpoint.pth from the checkpoint directory if present."
+        ),
+    )
     add_logging_arguments(parser)
     return parser
 
@@ -96,6 +112,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         config = load_training_config(config_path)
         if args.device is not None:
             config["device"] = args.device
+        if args.data_root is not None:
+            config["data_root"] = str(resolve_repo_path(args.data_root))
+        if args.resume is not None:
+            config["resume_from"] = (
+                "auto"
+                if args.resume == "auto"
+                else str(resolve_repo_path(args.resume))
+            )
 
         logger.info("Loading dataset: %s", dataset_path)
         if not dataset_path.exists():

@@ -4,11 +4,11 @@ set -euo pipefail
 # Build and push CompCars Docker images (gpu / cpu) to GCP Artifact Registry.
 #
 # Usage:
-#   ./scripts/cloud/build_and_push.sh --target all --tag 2.2.0
+#   ./scripts/cloud/build_and_push.sh --target all --tag 2.2.1
 #   ./scripts/cloud/build_and_push.sh --target cpu --dry-run
 
 TARGET="all"
-IMAGE_TAG="${IMAGE_TAG:-2.2.0}"
+IMAGE_TAG="${IMAGE_TAG:-2.2.1}"
 GCP_PROJECT_ID="${GCP_PROJECT_ID:-}"
 GCP_REGION="${GCP_REGION:-us-central1}"
 ARTIFACT_REGISTRY_REPO="${ARTIFACT_REGISTRY_REPO:-compcars-docker}"
@@ -20,7 +20,7 @@ Usage: $0 [options]
 
 Options:
   --target <gpu|cpu|all>   Image target to build and push (default: all)
-  --tag <tag>              Image tag (default: \${IMAGE_TAG:-2.2.0})
+  --tag <tag>              Image tag (default: \${IMAGE_TAG:-2.2.1})
   --project <project_id>   GCP project ID (default: \$GCP_PROJECT_ID)
   --region <region>        Artifact Registry region (default: \${GCP_REGION:-us-central1})
   --repo <repo_name>       Artifact Registry repo (default: \${ARTIFACT_REGISTRY_REPO:-compcars-docker})

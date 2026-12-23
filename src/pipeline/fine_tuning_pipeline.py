@@ -60,6 +60,7 @@ from src.utils.logging import (
     get_logger,
     log_context,
 )
+from src.utils.reproducibility import collect_run_metadata, seed_everything
 
 warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
@@ -72,14 +73,23 @@ __all__ = [
     "create_finetuning_pipeline",
 ]
 
-_METRIC_LEARNING_LOSSES = (
-    "triplet",
-    "contrastive",
-    "arcface",
-    "ntxent",
-    "multisimilarity",
-    "multi_similarity",
-    "CLIPLoss",
+_METRIC_LEARNING_LOSSES: frozenset[str] = frozenset(
+    {
+        "triplet",
+        "tripletloss",
+        "contrastive",
+        "contrastiveloss",
+        "arcface",
+        "arcfaceloss",
+        "ntxent",
+        "ntxentloss",
+        "infonce",
+        "multisimilarity",
+        "multisimilarityloss",
+        "multi_similarity",
+        "clip",
+        "cliploss",
+    }
 )
 
 
@@ -219,6 +229,7 @@ class FineTuningPipeline:
             ),
             include_oneshot_in_test=self.config.get("include_oneshot_in_test", False),
             oneshot_ratio=self.config.get("oneshot_ratio", 0.1),
+            data_root=self.config.get("data_root"),
         )
 
         logger.info(
@@ -332,8 +343,48 @@ class FineTuningPipeline:
             "finetuned", "finetuned_embeddings", "post fine-tuning"
         )
 
-    def run_finetuning(self) -> dict[str, Any]:
+    def _resolve_checkpoint_dir(
+        self,
+        experiment_dir: Path | None = None,
+    ) -> Path | None:
+        """Resolve checkpoint directory from config, Vertex AI env, or output dir."""
+        configured = self.config.get("checkpoint_dir")
+        if configured:
+            return Path(configured)
+        env_dir = os.environ.get("AIP_CHECKPOINT_DIR")
+        if env_dir:
+            return Path(env_dir)
+        if experiment_dir is not None:
+            return experiment_dir / "checkpoints"
+        return None
+
+    def _resolve_resume_path(
+        self,
+        checkpoint_dir: Path | None,
+        resume_from: str | Path | None = None,
+    ) -> Path | None:
+        """Resolve ``resume_from`` (supporting ``'auto'`` latest checkpoint lookup)."""
+        raw = resume_from if resume_from is not None else self.config.get("resume_from")
+        if not raw:
+            return None
+        if str(raw) == "auto":
+            if checkpoint_dir is None:
+                return None
+            candidate = checkpoint_dir / "latest_checkpoint.pth"
+            return candidate if candidate.exists() else None
+        return Path(raw)
+
+    def run_finetuning(
+        self,
+        *,
+        checkpoint_dir: str | Path | None = None,
+        resume_from: str | Path | None = None,
+    ) -> dict[str, Any]:
         """Run fine-tuning for the configured vision or CLIP model.
+
+        Args:
+            checkpoint_dir: Optional directory for resumable/best checkpoints.
+            resume_from: Optional checkpoint path or ``'auto'`` to resume.
 
         Returns:
             Training history dictionary.
@@ -347,11 +398,31 @@ class FineTuningPipeline:
                 "Model not created. Run create_model() first."
             )
 
-        if self.model_type == "vision":
-            return self._run_vision_finetuning()
-        return self._run_clip_finetuning()
+        resolved_ckpt_dir = (
+            Path(checkpoint_dir)
+            if checkpoint_dir is not None
+            else self._resolve_checkpoint_dir()
+        )
+        resolved_resume = self._resolve_resume_path(
+            resolved_ckpt_dir, resume_from=resume_from
+        )
 
-    def _run_vision_finetuning(self) -> dict[str, Any]:
+        if self.model_type == "vision":
+            return self._run_vision_finetuning(
+                checkpoint_dir=resolved_ckpt_dir,
+                resume_from=resolved_resume,
+            )
+        return self._run_clip_finetuning(
+            checkpoint_dir=resolved_ckpt_dir,
+            resume_from=resolved_resume,
+        )
+
+    def _run_vision_finetuning(
+        self,
+        *,
+        checkpoint_dir: Path | None = None,
+        resume_from: Path | None = None,
+    ) -> dict[str, Any]:
         """Execute fine-tuning for a vision model.
 
         Returns:
@@ -367,15 +438,23 @@ class FineTuningPipeline:
         if isinstance(criterion_config, str):
             criterion_config = {"type": criterion_config}
 
-        loss_type = criterion_config.get("type", DEFAULT_FINETUNE_CRITERION)
+        loss_type = str(criterion_config.get("type", DEFAULT_FINETUNE_CRITERION))
+        loss_type_lower = loss_type.lower()
         if (
-            loss_type
+            loss_type_lower
             in (
                 "triplet",
+                "tripletloss",
                 "contrastive",
+                "contrastiveloss",
                 "ntxent",
+                "ntxentloss",
+                "infonce",
                 "multi_similarity",
+                "multisimilarity",
+                "multisimilarityloss",
                 "arcface",
+                "arcfaceloss",
             )
             and self.model.objective != "metric_learning"
         ):
@@ -384,7 +463,7 @@ class FineTuningPipeline:
                 f"but the model has objective='{self.model.objective}'"
             )
 
-        if loss_type in _METRIC_LEARNING_LOSSES:
+        if loss_type_lower in _METRIC_LEARNING_LOSSES:
             num_views = len(self.config.get("views", ["front"]))
             actual_embedding_dim = self.model.embedding_dim * num_views
             num_training_classes = self.dataset_dict[
@@ -428,47 +507,74 @@ class FineTuningPipeline:
         head_decay, head_no_decay = _split_weight_decay_params(
             self.model.head_layer.named_parameters()
         )
-
-        optimizer_cls = getattr(torch.optim, optimizer_type)
-        optimizer = optimizer_cls(
-            [
-                {
-                    "params": backbone_decay,
-                    "lr": base_lr,
-                    "weight_decay": weight_decay,
-                },
-                {"params": backbone_no_decay, "lr": base_lr, "weight_decay": 0.0},
-                {"params": head_decay, "lr": head_lr, "weight_decay": weight_decay},
-                {"params": head_no_decay, "lr": head_lr, "weight_decay": 0.0},
-            ]
+        criterion_decay, criterion_no_decay = _split_weight_decay_params(
+            criterion.named_parameters()
         )
 
+        optimizer_groups: list[dict[str, Any]] = [
+            {
+                "params": backbone_decay,
+                "lr": base_lr,
+                "weight_decay": weight_decay,
+            },
+            {"params": backbone_no_decay, "lr": base_lr, "weight_decay": 0.0},
+            {"params": head_decay, "lr": head_lr, "weight_decay": weight_decay},
+            {"params": head_no_decay, "lr": head_lr, "weight_decay": 0.0},
+        ]
+        if criterion_decay or criterion_no_decay:
+            criterion_lr = head_lr if head_lr > 0 else base_lr
+            if criterion_decay:
+                optimizer_groups.append(
+                    {
+                        "params": criterion_decay,
+                        "lr": criterion_lr,
+                        "weight_decay": weight_decay,
+                    }
+                )
+            if criterion_no_decay:
+                optimizer_groups.append(
+                    {
+                        "params": criterion_no_decay,
+                        "lr": criterion_lr,
+                        "weight_decay": 0.0,
+                    }
+                )
+
+        optimizer_cls = getattr(torch.optim, optimizer_type)
+        optimizer = optimizer_cls(optimizer_groups)
+
         scheduler: Any = None
+        configured_warmup_epochs = self.config.get(
+            "warmup_epochs", DEFAULT_WARMUP_EPOCHS
+        )
+        model_warmup_epochs = configured_warmup_epochs
         if self.config.get("use_scheduler", DEFAULT_USE_SCHEDULER):
             scheduler_type = self.config.get("scheduler_type", DEFAULT_SCHEDULER_TYPE)
             num_epochs = self.config.get("finetune_epochs", DEFAULT_FINETUNE_EPOCHS)
-            warmup_epochs = self.config.get("warmup_epochs", DEFAULT_WARMUP_EPOCHS)
 
             if scheduler_type == "cosine_warmup":
                 warmup_scheduler = LinearLR(
                     optimizer,
                     start_factor=0.1,
                     end_factor=1.0,
-                    total_iters=warmup_epochs,
+                    total_iters=configured_warmup_epochs,
                 )
                 cosine_scheduler = CosineAnnealingLR(
                     optimizer,
-                    T_max=max(1, num_epochs - warmup_epochs),
+                    T_max=max(1, num_epochs - configured_warmup_epochs),
                     eta_min=base_lr * 0.01,
                 )
                 scheduler = SequentialLR(
                     optimizer,
                     schedulers=[warmup_scheduler, cosine_scheduler],
-                    milestones=[warmup_epochs],
+                    milestones=[configured_warmup_epochs],
                 )
+                # SequentialLR already handles warmup; avoid double warmup in model.
+                model_warmup_epochs = 0
                 logger.info(
-                    f"Using cosine scheduler with warmup: {warmup_epochs} warmup "
-                    f"epochs, {num_epochs - warmup_epochs} cosine epochs"
+                    f"Using cosine scheduler with warmup: {configured_warmup_epochs} "
+                    f"warmup epochs, {num_epochs - configured_warmup_epochs} cosine "
+                    "epochs"
                 )
             elif scheduler_type == "reduce_on_plateau":
                 scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
@@ -499,13 +605,15 @@ class FineTuningPipeline:
             criterion=criterion,
             optimizer=optimizer,
             epochs=self.config.get("finetune_epochs", DEFAULT_FINETUNE_EPOCHS),
-            warmup_epochs=self.config.get("warmup_epochs", DEFAULT_WARMUP_EPOCHS),
+            warmup_epochs=model_warmup_epochs,
             scheduler=scheduler,
             early_stopping=early_stopping,
+            checkpoint_dir=checkpoint_dir,
             use_amp=self.config.get("use_amp", DEFAULT_USE_AMP),
             gradient_clip_value=self.config.get(
                 "gradient_clip_value", DEFAULT_GRADIENT_CLIP_VALUE
             ),
+            resume_from=resume_from,
         )
 
         self.results["finetuning"] = {
@@ -518,7 +626,12 @@ class FineTuningPipeline:
         }
         return training_history
 
-    def _run_clip_finetuning(self) -> dict[str, Any]:
+    def _run_clip_finetuning(
+        self,
+        *,
+        checkpoint_dir: Path | None = None,
+        resume_from: Path | None = None,
+    ) -> dict[str, Any]:
         """Execute phased fine-tuning for a CLIP model.
 
         Returns:
@@ -577,13 +690,20 @@ class FineTuningPipeline:
                 f"parameters out of {params_info['total']:,} total"
             )
 
+            phase_ckpt_dir = (
+                checkpoint_dir / phase_name.replace(" ", "_")
+                if checkpoint_dir is not None
+                else None
+            )
             training_history[phase_name] = self.model.finetune(
                 optimizer=optimizer,
                 epochs=int(phase_params.get("epochs", 5)),
                 warmup_steps=int(phase_params.get("warmup_steps", 200)),
                 early_stopping=phase_params.get("early_stopping"),
                 save_best=bool(phase_params.get("save_best", True)),
+                checkpoint_dir=phase_ckpt_dir,
                 use_amp=use_amp,
+                resume_from=resume_from,
             )
             logger.info(f"Phase {phase_name} complete")
 
@@ -702,17 +822,21 @@ class FineTuningPipeline:
         with (
             log_context(stage="training", experiment=self.experiment_name),
             experiment_log_files(experiment_dir),
-        ):
-            metric_logger = MetricLogger(
+            MetricLogger(
                 experiment_dir / "metrics.jsonl", logger=logger
-            )
+            ) as metric_logger,
+        ):
+            seed = int(self.config.get("seed", DEFAULT_SEED))
+            seed_everything(seed)
+            self.results["provenance"] = collect_run_metadata()
             logger.info(f"Starting full pipeline: {self.experiment_name}")
             metric_logger.log_hyperparams(self.config)
             try:
+                checkpoint_dir = self._resolve_checkpoint_dir(experiment_dir)
                 self.create_dataset()
                 self.create_model()
                 self.extract_baseline_embeddings()
-                self.run_finetuning()
+                self.run_finetuning(checkpoint_dir=checkpoint_dir)
                 self.extract_finetuned_embeddings()
 
                 baseline_eval = self.results["baseline"]["evaluation"]

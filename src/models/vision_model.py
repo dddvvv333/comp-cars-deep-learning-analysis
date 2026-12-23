@@ -7,6 +7,8 @@ metric-learning objectives.
 
 from __future__ import annotations
 
+import signal
+import threading
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -394,8 +396,14 @@ class MultiViewVisionModel(nn.Module):
         checkpoint_dir: str | Path | None = None,
         use_amp: bool = DEFAULT_USE_AMP,
         gradient_clip_value: float | None = None,
+        resume_from: str | Path | None = None,
+        save_latest: bool = True,
     ) -> dict[str, list[Any]]:
         """Fine-tune the vision model.
+
+        Supports resumable Spot-preemption checkpointing via ``checkpoint_dir``
+        (writing ``latest_checkpoint.pth`` after each epoch and on ``SIGTERM``)
+        and ``resume_from``.
 
         Args:
             criterion: Loss function.
@@ -408,6 +416,8 @@ class MultiViewVisionModel(nn.Module):
             checkpoint_dir: Directory for saving checkpoints.
             use_amp: Whether to enable Automatic Mixed Precision.
             gradient_clip_value: Optional maximum gradient norm.
+            resume_from: Optional path to a resumable checkpoint file.
+            save_latest: Whether to write ``latest_checkpoint.pth`` each epoch.
 
         Returns:
             Dictionary containing per-epoch training and validation history.
@@ -415,6 +425,18 @@ class MultiViewVisionModel(nn.Module):
         Raises:
             VisionModelError: On training errors.
         """
+        stop_requested = False
+        prev_sigterm: Any = None
+        installed_sigterm = False
+
+        def _handle_sigterm(signum: int, frame: Any) -> None:
+            nonlocal stop_requested
+            stop_requested = True
+            logger.warning(
+                "Received signal %s; will save resumable checkpoint and stop.",
+                signum,
+            )
+
         try:
             history: dict[str, list[Any]] = {
                 "train_loss": [],
@@ -430,6 +452,7 @@ class MultiViewVisionModel(nn.Module):
             patience_counter = 0
             best_model_state = None
             best_head_state = None
+            start_epoch = 0
 
             warmup_scheduler = None
             if warmup_epochs > 0:
@@ -447,13 +470,46 @@ class MultiViewVisionModel(nn.Module):
             )
 
             use_amp, scaler = setup_amp_scaler(self.device, use_amp)
+
+            if resume_from is not None:
+                resume_path = Path(resume_from)
+                if resume_path.exists():
+                    ckpt = torch.load(resume_path, map_location=self.device)
+                    self.model.load_state_dict(ckpt["model_state_dict"])
+                    self.head_layer.load_state_dict(ckpt["head_layer_state_dict"])
+                    if "criterion_state_dict" in ckpt and ckpt["criterion_state_dict"]:
+                        criterion.load_state_dict(ckpt["criterion_state_dict"])
+                    if "optimizer_state_dict" in ckpt:
+                        optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+                    if scheduler is not None and ckpt.get("scheduler_state_dict"):
+                        scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+                    if scaler is not None and ckpt.get("scaler_state_dict"):
+                        scaler.load_state_dict(ckpt["scaler_state_dict"])
+                    best_val_loss = float(ckpt.get("best_val_loss", float("inf")))
+                    best_epoch = int(ckpt.get("best_epoch", 0))
+                    patience_counter = int(ckpt.get("patience_counter", 0))
+                    if isinstance(ckpt.get("history"), dict):
+                        history = ckpt["history"]
+                    start_epoch = int(ckpt.get("epoch", -1)) + 1
+                    logger.info(
+                        "Resumed training from %s at epoch %d/%d",
+                        resume_path,
+                        start_epoch + 1,
+                        epochs,
+                    )
+
+            if threading.current_thread() is threading.main_thread():
+                prev_sigterm = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, _handle_sigterm)
+                installed_sigterm = True
+
             logger.info(
                 f"Starting fine-tuning: epochs={epochs}, warmup={warmup_epochs}, "
                 f"AMP={use_amp}"
             )
 
-            last_epoch = 0
-            for epoch in range(epochs):
+            last_epoch = max(0, start_epoch - 1)
+            for epoch in range(start_epoch, epochs):
                 last_epoch = epoch
                 train_loss = self._train_epoch(
                     criterion,
@@ -542,6 +598,27 @@ class MultiViewVisionModel(nn.Module):
                         f"(patience: {patience_counter}/{early_stop_patience})"
                     )
 
+                if save_latest and checkpoint_dir:
+                    self._save_resumable_checkpoint(
+                        checkpoint_dir=checkpoint_dir,
+                        epoch=epoch,
+                        criterion=criterion,
+                        optimizer=optimizer,
+                        scheduler=scheduler,
+                        scaler=scaler,
+                        best_val_loss=best_val_loss,
+                        best_epoch=best_epoch,
+                        patience_counter=patience_counter,
+                        history=history,
+                    )
+
+                if stop_requested:
+                    logger.warning(
+                        "Stopping fine-tuning cleanly after epoch %d due to SIGTERM.",
+                        epoch + 1,
+                    )
+                    break
+
                 if (
                     early_stopping
                     and early_stop_patience is not None
@@ -575,6 +652,9 @@ class MultiViewVisionModel(nn.Module):
 
         except Exception as exc:
             raise VisionModelError(f"Fine-tuning failed: {exc}") from exc
+        finally:
+            if installed_sigterm:
+                signal.signal(signal.SIGTERM, prev_sigterm)
 
     def _create_warmup_scheduler(
         self,
@@ -976,6 +1056,51 @@ class MultiViewVisionModel(nn.Module):
             },
         }
         torch.save(checkpoint, checkpoint_dir / filename)
+
+    def _save_resumable_checkpoint(
+        self,
+        *,
+        checkpoint_dir: str | Path,
+        epoch: int,
+        criterion: nn.Module,
+        optimizer: torch.optim.Optimizer,
+        scheduler: Any,
+        scaler: torch.amp.GradScaler | None,
+        best_val_loss: float,
+        best_epoch: int,
+        patience_counter: int,
+        history: dict[str, list[Any]],
+    ) -> Path:
+        """Persist a full resumable training state as ``latest_checkpoint.pth``."""
+        target_dir = Path(checkpoint_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / "latest_checkpoint.pth"
+        checkpoint: dict[str, Any] = {
+            "epoch": epoch,
+            "model_state_dict": self.model.state_dict(),
+            "head_layer_state_dict": self.head_layer.state_dict(),
+            "criterion_state_dict": criterion.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "scheduler_state_dict": (
+                scheduler.state_dict()
+                if scheduler is not None and hasattr(scheduler, "state_dict")
+                else None
+            ),
+            "scaler_state_dict": (
+                scaler.state_dict() if scaler is not None else None
+            ),
+            "best_val_loss": best_val_loss,
+            "best_epoch": best_epoch,
+            "patience_counter": patience_counter,
+            "history": history,
+            "model_config": {
+                "name": self.name,
+                "model_name": self.model_name,
+                "embedding_dim": self.embedding_dim,
+            },
+        }
+        torch.save(checkpoint, path)
+        return path
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         """Extract L2-normalized multi-view embeddings averaged over views.

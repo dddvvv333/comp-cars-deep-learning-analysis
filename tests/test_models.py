@@ -24,7 +24,6 @@ from src.models import (
     VisionModelError,
     create_clip_model,
     create_metric_learning_loss,
-    create_miner,
     create_vision_model,
 )
 from src.models.base import setup_amp_scaler, validate_common_model_params
@@ -156,16 +155,6 @@ class TestMetricLearningLosses:
             create_metric_learning_loss("arcface", embedding_dim=8)
         with pytest.raises(ValueError, match="Unsupported loss type"):
             create_metric_learning_loss("unknown")
-
-    @pytest.mark.unit
-    def test_create_miner_variants(self) -> None:
-        """Miner factory handles all supported modes and unknown fallback."""
-        assert create_miner("all") is None
-        assert create_miner("hard") is not None
-        assert create_miner("semihard") is not None
-        assert create_miner("distance") is not None
-        assert create_miner("multisimilarity") is not None
-        assert create_miner("unknown") is None
 
 
 class TestMultiViewVisionModel:
@@ -484,9 +473,118 @@ class TestMultiViewCLIPModel:
             "create_vision_model",
             "create_clip_model",
             "create_metric_learning_loss",
-            "create_miner",
         ],
     )
     def test_package_exports(self, symbol: str) -> None:
         """All public symbols are exported from ``src.models``."""
         assert hasattr(models_pkg, symbol)
+        assert not hasattr(models_pkg, "create_miner")
+
+
+class TestResumableCheckpointingAndClipScheduler:
+    """Tests for v2.2.1 Spot checkpointing/resume and per-batch CLIP warmup."""
+
+    @pytest.mark.unit
+    def test_vision_save_and_resume_checkpoint(
+        self,
+        synthetic_dataset_dict: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Vision finetune saves ``latest_checkpoint.pth`` and resumes cleanly."""
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda _name, weights=None: DummyVisionBackbone(feature_dim=8),
+        )
+        model = create_vision_model(
+            model_name="resnet18",
+            dataset_dict=synthetic_dataset_dict,
+            device=torch.device("cpu"),
+            objective="classification",
+        )
+        criterion = nn.CrossEntropyLoss()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        ckpt_dir = tmp_path / "ckpts"
+
+        history1 = model.finetune(
+            criterion=criterion,
+            optimizer=optimizer,
+            epochs=1,
+            warmup_epochs=0,
+            checkpoint_dir=ckpt_dir,
+            use_amp=False,
+        )
+        latest = ckpt_dir / "latest_checkpoint.pth"
+        assert latest.exists()
+        assert len(history1["train_loss"]) == 1
+
+        history2 = model.finetune(
+            criterion=criterion,
+            optimizer=optimizer,
+            epochs=2,
+            warmup_epochs=0,
+            checkpoint_dir=ckpt_dir,
+            use_amp=False,
+            resume_from=latest,
+        )
+        assert len(history2["train_loss"]) == 2
+
+    @pytest.mark.unit
+    def test_clip_warmup_steps_per_batch(
+        self,
+        synthetic_dataset_dict: dict[str, Any],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """CLIP warmup steps per batch and supports checkpoint save/resume."""
+        monkeypatch.setattr(
+            CLIPModel,
+            "from_pretrained",
+            staticmethod(lambda _name, use_safetensors=True: DummyCLIPBackbone(dim=8)),
+        )
+        monkeypatch.setattr(
+            CLIPProcessor,
+            "from_pretrained",
+            staticmethod(lambda _name: DummyCLIPProcessor()),
+        )
+        clip_model = create_clip_model(
+            model_name="clip-vit-base-patch32",
+            dataset_dict=synthetic_dataset_dict,
+            device=torch.device("cpu"),
+        )
+        optimizer = torch.optim.AdamW(clip_model.model.parameters(), lr=1e-3)
+        ckpt_dir = tmp_path / "clip_ckpts"
+        steps_seen: list[int] = []
+        orig_step = clip_model._train_epoch
+
+        def _wrap_train_epoch(*args: Any, **kwargs: Any) -> float:
+            sched = kwargs.get("scheduler")
+            before = sched.last_epoch if sched is not None else -1
+            loss = orig_step(*args, **kwargs)
+            after = sched.last_epoch if sched is not None else -1
+            steps_seen.append(after - before)
+            return loss
+
+        monkeypatch.setattr(clip_model, "_train_epoch", _wrap_train_epoch)
+        h1 = clip_model.finetune(
+            optimizer=optimizer,
+            epochs=1,
+            warmup_steps=5,
+            checkpoint_dir=ckpt_dir,
+            use_amp=False,
+        )
+        assert steps_seen == [len(clip_model.train_loader)]
+        latest = ckpt_dir / "latest_checkpoint.pth"
+        assert latest.exists()
+        assert len(h1["train_loss"]) == 1
+
+        h2 = clip_model.finetune(
+            optimizer=optimizer,
+            epochs=2,
+            warmup_steps=5,
+            checkpoint_dir=ckpt_dir,
+            use_amp=False,
+            resume_from=latest,
+        )
+        assert len(h2["train_loss"]) == 2

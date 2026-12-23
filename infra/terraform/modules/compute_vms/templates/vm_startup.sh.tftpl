@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bootstrap CompCars GCE VM (${role}): Docker, Artifact Registry auth, and gcsfuse mount points.
+# Bootstrap CompCars GCE VM (${role}): Docker, NVIDIA runtime (GPU), scratch disk,
+# Artifact Registry auth, and gcsfuse mount points.
 export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -y
@@ -12,6 +13,39 @@ if ! command -v docker >/dev/null 2>&1; then
     curl -fsSL https://get.docker.com | sh
 fi
 
+# Install NVIDIA Container Toolkit on Stage 1 GPU VMs.
+if [[ "${role}" == "stage1-gpu" ]] && ! command -v nvidia-ctk >/dev/null 2>&1; then
+    curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
+        | gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+    curl -s -L https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
+        | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' \
+        > /etc/apt/sources.list.d/nvidia-container-toolkit.list
+    apt-get update -y
+    apt-get install -y --no-install-recommends nvidia-container-toolkit
+    nvidia-ctk runtime configure --runtime=docker
+    systemctl restart docker || true
+fi
+
+# Format and mount attached scratch data disk when present.
+if [[ "${has_data_disk}" == "true" ]]; then
+    DISK_DEV="/dev/disk/by-id/google-${data_disk_device_name}"
+    MOUNT_DIR="/mnt/disks/data"
+    if [[ -b "$${DISK_DEV}" ]]; then
+        if ! blkid "$${DISK_DEV}" >/dev/null 2>&1; then
+            mkfs.ext4 -m 0 -E lazy_itable_init=0,lazy_journal_init=0,discard "$${DISK_DEV}"
+        fi
+        mkdir -p "$${MOUNT_DIR}"
+        if ! mountpoint -q "$${MOUNT_DIR}"; then
+            mount -o discard,defaults "$${DISK_DEV}" "$${MOUNT_DIR}"
+        fi
+        DISK_UUID="$(blkid -s UUID -o value "$${DISK_DEV}")"
+        if [[ -n "$${DISK_UUID}" ]] && ! grep -q "$${DISK_UUID}" /etc/fstab; then
+            echo "UUID=$${DISK_UUID} $${MOUNT_DIR} ext4 discard,defaults,nofail 0 2" >> /etc/fstab
+        fi
+        chmod a+w "$${MOUNT_DIR}"
+    fi
+fi
+
 # Install gcsfuse for mounting GCS buckets under /gcs/<bucket>.
 if ! command -v gcsfuse >/dev/null 2>&1; then
     echo "deb [signed-by=/usr/share/keyrings/cloud.google.asc] https://packages.cloud.google.com/apt gcsfuse-$(lsb_release -c -s) main" \
@@ -20,6 +54,11 @@ if ! command -v gcsfuse >/dev/null 2>&1; then
         > /usr/share/keyrings/cloud.google.asc
     apt-get update -y
     apt-get install -y --no-install-recommends gcsfuse
+fi
+
+# Allow non-root containers/users to access gcsfuse mounts.
+if [[ -f /etc/fuse.conf ]]; then
+    sed -i 's/^#user_allow_other/user_allow_other/' /etc/fuse.conf
 fi
 
 # Configure Docker credential helper for Artifact Registry.

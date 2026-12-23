@@ -7,7 +7,7 @@ min_images: 8                           # Minimum images per class
 train_ratio: 0.7                        # Proportion of data for training
 val_ratio: 0.15                         # Proportion of data for validation
 test_ratio: 0.15                        # Proportion of data for testing
-seed: 3                                 # Random seed for reproducibility
+seed: 333                               # Random seed for reproducibility
 image_size: [224, 224]                  # Target image resolution [H, W]
 grayscale: true                         # Grayscale conversion (true/false)
 use_bbox: true                          # Crop using bounding boxes (true/false)

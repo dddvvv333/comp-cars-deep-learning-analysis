@@ -20,6 +20,7 @@ from src.models.vision_model import models as tv_models
 from src.pipeline import (
     EmbeddingsPipeline,
     EmbeddingsPipelineError,
+    FineTuningPipeline,
     FineTuningPipelineError,
     create_embeddings_pipeline,
     create_finetuning_pipeline,
@@ -638,3 +639,110 @@ class TestPipelineCLIs:
         """Pipeline classes are re-exported from ``src.pipeline``."""
         assert hasattr(pipeline_pkg, "FineTuningPipeline")
         assert hasattr(pipeline_pkg, "EmbeddingsPipeline")
+
+    @pytest.mark.unit
+    def test_vision_cosine_warmup_no_double_warmup_and_arcface_optimizer(
+        self,
+        synthetic_dataset_df: pd.DataFrame,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Vision cosine_warmup passes warmup_epochs=0; ArcFace W is optimized."""
+        captured: dict[str, Any] = {}
+
+        def _fake_finetune(**kwargs: Any) -> dict[str, list[Any]]:
+            captured.update(kwargs)
+            return {
+                "train_loss": [1.0],
+                "val_loss": [0.9],
+                "val_accuracy": [50.0],
+                "val_recall@1": [50.0],
+                "val_recall@3": [70.0],
+                "val_recall@5": [80.0],
+            }
+
+        cfg = {
+            "model_type": "vision",
+            "model_name": "resnet18",
+            "objective": "metric_learning",
+            "views": ["front"],
+            "min_images": 3,
+            "train_ratio": 0.5,
+            "val_ratio": 0.25,
+            "test_ratio": 0.25,
+            "finetune_epochs": 10,
+            "warmup_epochs": 3,
+            "use_scheduler": True,
+            "scheduler_type": "cosine_warmup",
+            "finetune_criterion": {"type": "arcface"},
+            "finetune_head_lr": 1e-3,
+        }
+        pipe = FineTuningPipeline(cfg, synthetic_dataset_df, experiment_name="arc_t")
+        pipe.dataset_dict = {
+            "dataset": type(
+                "_DS",
+                (),
+                {"get_num_classes_for_training": lambda self: 3},
+            )()
+        }
+        backbone = torch.nn.Linear(4, 4)
+        head = torch.nn.Identity()
+        pipe.model = type(
+            "_M",
+            (),
+            {
+                "objective": "metric_learning",
+                "embedding_dim": 4,
+                "device": torch.device("cpu"),
+                "model": backbone,
+                "head_layer": head,
+                "finetune": staticmethod(_fake_finetune),
+            },
+        )()
+
+        pipe.run_finetuning()
+        assert captured["warmup_epochs"] == 0
+        opt_param_ids = {
+            id(p)
+            for group in captured["optimizer"].param_groups
+            for p in group["params"]
+        }
+        backbone_ids = {id(p) for p in backbone.parameters()}
+        assert len(opt_param_ids - backbone_ids) == 1  # ArcFace W included
+
+    @pytest.mark.unit
+    def test_embeddings_pipeline_summary_and_provenance(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """``EmbeddingsPipeline`` writes provenance and non-null summary metrics."""
+        ft_dir = tmp_path / "ft"
+        ft_dir.mkdir()
+        rng = np.random.default_rng(333)
+        np.save(ft_dir / "finetuned_embeddings.npy", rng.standard_normal((8, 4)))
+        np.save(ft_dir / "labels.npy", np.repeat([0, 1], 4))
+        (ft_dir / "config.json").write_text(
+            json.dumps({"model_name": "resnet50"}), encoding="utf-8"
+        )
+
+        monkeypatch.setattr(
+            EmbeddingsPipeline,
+            "_analyze_embeddings",
+            lambda self, embeddings, labels, phase: _fake_analysis(len(labels)),
+        )
+
+        out_dir = tmp_path / "out"
+        pipe = EmbeddingsPipeline({"seed": 333}, experiment_name="prov_test")
+        res = pipe.run_experiment_dir(ft_dir, output_dir=out_dir, mode="finetuned")
+        assert res["provenance"]["package_version"] == "2.2.1"
+
+        metrics_lines = [
+            json.loads(line)
+            for line in (out_dir / "metrics.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        summaries = [m for m in metrics_lines if m.get("event") == "summary"]
+        assert len(summaries) == 1
+        assert summaries[0]["summary"]["best_reduction"] == "pca"
+        assert summaries[0]["summary"]["best_clustering"] == "agglomerative"

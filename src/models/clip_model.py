@@ -6,6 +6,8 @@ multimodal embedding extraction, and cross-modal retrieval evaluation.
 
 from __future__ import annotations
 
+import signal
+import threading
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -361,8 +363,14 @@ class MultiViewCLIPModel(nn.Module):
         checkpoint_dir: str | Path | None = None,
         temperature: float = 0.07,
         use_amp: bool = DEFAULT_USE_AMP,
+        resume_from: str | Path | None = None,
+        save_latest: bool = True,
     ) -> dict[str, list[float]]:
         """Fine-tune the CLIP model.
+
+        Steps the linear warmup scheduler after every batch update and supports
+        Spot-preemption resumable checkpoints via ``checkpoint_dir`` and
+        ``resume_from``.
 
         Args:
             optimizer: Optimizer instance.
@@ -373,6 +381,8 @@ class MultiViewCLIPModel(nn.Module):
             checkpoint_dir: Directory for saving checkpoints.
             temperature: Logit temperature scaling value.
             use_amp: Whether to enable Automatic Mixed Precision.
+            resume_from: Optional path to a resumable checkpoint file.
+            save_latest: Whether to write ``latest_checkpoint.pth`` each epoch.
 
         Returns:
             Dictionary containing per-epoch loss and recall lists.
@@ -381,6 +391,17 @@ class MultiViewCLIPModel(nn.Module):
             CLIPModelError: On training errors.
         """
         total_steps = epochs * len(self.train_loader)
+        stop_requested = False
+        prev_sigterm: Any = None
+        installed_sigterm = False
+
+        def _handle_sigterm(signum: int, frame: Any) -> None:
+            nonlocal stop_requested
+            stop_requested = True
+            logger.warning(
+                "Received signal %s; will save resumable checkpoint and stop.",
+                signum,
+            )
 
         try:
             history: dict[str, list[float]] = {
@@ -395,6 +416,7 @@ class MultiViewCLIPModel(nn.Module):
             best_epoch = 0
             patience_counter = 0
             best_model_state = None
+            start_epoch = 0
 
             warmup_scheduler = None
             if warmup_steps > 0:
@@ -414,13 +436,45 @@ class MultiViewCLIPModel(nn.Module):
             )
 
             use_amp, scaler = setup_amp_scaler(self.device, use_amp)
+
+            if resume_from is not None:
+                resume_path = Path(resume_from)
+                if resume_path.exists():
+                    ckpt = torch.load(resume_path, map_location=self.device)
+                    self.model.load_state_dict(ckpt["model_state_dict"])
+                    if "optimizer_state_dict" in ckpt:
+                        optimizer.load_state_dict(ckpt["optimizer_state_dict"])
+                    if warmup_scheduler is not None and ckpt.get(
+                        "scheduler_state_dict"
+                    ):
+                        warmup_scheduler.load_state_dict(ckpt["scheduler_state_dict"])
+                    if scaler is not None and ckpt.get("scaler_state_dict"):
+                        scaler.load_state_dict(ckpt["scaler_state_dict"])
+                    best_val_metric = float(ckpt.get("best_val_metric", 0.0))
+                    best_epoch = int(ckpt.get("best_epoch", 0))
+                    patience_counter = int(ckpt.get("patience_counter", 0))
+                    if isinstance(ckpt.get("history"), dict):
+                        history = ckpt["history"]
+                    start_epoch = int(ckpt.get("epoch", -1)) + 1
+                    logger.info(
+                        "Resumed CLIP training from %s at epoch %d/%d",
+                        resume_path,
+                        start_epoch + 1,
+                        epochs,
+                    )
+
+            if threading.current_thread() is threading.main_thread():
+                prev_sigterm = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, _handle_sigterm)
+                installed_sigterm = True
+
             logger.info(
                 f"Starting fine-tuning: epochs={epochs}, warmup={warmup_steps}, "
                 f"AMP={use_amp}"
             )
 
-            last_epoch = 0
-            for epoch in range(epochs):
+            last_epoch = max(0, start_epoch - 1)
+            for epoch in range(start_epoch, epochs):
                 last_epoch = epoch
                 train_loss = self._train_epoch(
                     optimizer,
@@ -429,10 +483,8 @@ class MultiViewCLIPModel(nn.Module):
                     temperature,
                     use_amp=use_amp,
                     scaler=scaler,
+                    scheduler=warmup_scheduler,
                 )
-
-                if warmup_scheduler:
-                    warmup_scheduler.step()
 
                 val_loss, val_recalls = self._validate_epoch(epoch, epochs, temperature)
 
@@ -487,6 +539,26 @@ class MultiViewCLIPModel(nn.Module):
                         f"(patience: {patience_counter}/{early_stop_patience})"
                     )
 
+                if save_latest and checkpoint_dir:
+                    self._save_resumable_checkpoint(
+                        checkpoint_dir=checkpoint_dir,
+                        epoch=epoch,
+                        optimizer=optimizer,
+                        scheduler=warmup_scheduler,
+                        scaler=scaler,
+                        best_val_metric=best_val_metric,
+                        best_epoch=best_epoch,
+                        patience_counter=patience_counter,
+                        history=history,
+                    )
+
+                if stop_requested:
+                    logger.warning(
+                        "Stopping CLIP training cleanly after epoch %d due to SIGTERM.",
+                        epoch + 1,
+                    )
+                    break
+
                 if (
                     early_stopping
                     and early_stop_patience is not None
@@ -515,6 +587,9 @@ class MultiViewCLIPModel(nn.Module):
 
         except Exception as exc:
             raise CLIPModelError(f"Fine-tuning failed: {exc}") from exc
+        finally:
+            if installed_sigterm:
+                signal.signal(signal.SIGTERM, prev_sigterm)
 
     def _train_epoch(
         self,
@@ -524,6 +599,7 @@ class MultiViewCLIPModel(nn.Module):
         temperature: float = 0.07,
         use_amp: bool = False,
         scaler: torch.amp.GradScaler | None = None,
+        scheduler: Any = None,
     ) -> float:
         """Run one training epoch.
 
@@ -534,6 +610,7 @@ class MultiViewCLIPModel(nn.Module):
             temperature: Logit temperature scaling value.
             use_amp: Whether AMP is active.
             scaler: Optional ``GradScaler`` for AMP.
+            scheduler: Optional step-based LR scheduler stepped after each batch.
 
         Returns:
             Average loss for the epoch.
@@ -570,6 +647,9 @@ class MultiViewCLIPModel(nn.Module):
             else:
                 loss.backward()
                 optimizer.step()
+
+            if scheduler is not None:
+                scheduler.step()
 
             total_loss += loss.item()
             num_batches += 1
@@ -834,6 +914,44 @@ class MultiViewCLIPModel(nn.Module):
             else f"checkpoint_epoch{epoch}.pth"
         )
         self.save_model(checkpoint_dir / filename, epoch=epoch, accuracy=accuracy)
+
+    def _save_resumable_checkpoint(
+        self,
+        *,
+        checkpoint_dir: str | Path,
+        epoch: int,
+        optimizer: torch.optim.Optimizer,
+        scheduler: Any,
+        scaler: torch.amp.GradScaler | None,
+        best_val_metric: float,
+        best_epoch: int,
+        patience_counter: int,
+        history: dict[str, list[float]],
+    ) -> Path:
+        """Persist a full resumable CLIP training state as ``latest_checkpoint.pth``."""
+        target_dir = Path(checkpoint_dir)
+        target_dir.mkdir(parents=True, exist_ok=True)
+        path = target_dir / "latest_checkpoint.pth"
+        checkpoint: dict[str, Any] = {
+            "epoch": epoch,
+            "model_name": self.model_name,
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": optimizer.state_dict(),
+            "scheduler_state_dict": (
+                scheduler.state_dict()
+                if scheduler is not None and hasattr(scheduler, "state_dict")
+                else None
+            ),
+            "scaler_state_dict": (
+                scaler.state_dict() if scaler is not None else None
+            ),
+            "best_val_metric": best_val_metric,
+            "best_epoch": best_epoch,
+            "patience_counter": patience_counter,
+            "history": history,
+        }
+        torch.save(checkpoint, path)
+        return path
 
     def get_model_info(self) -> dict[str, Any]:
         """Return a summary dictionary of model configuration and size.

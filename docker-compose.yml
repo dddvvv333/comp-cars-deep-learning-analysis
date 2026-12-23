@@ -3,7 +3,7 @@ services:
     build:
       context: .
       target: gpu
-    image: compcars-gpu:${IMAGE_TAG:-2.2.0}
+    image: compcars-gpu:${IMAGE_TAG:-2.2.1}
     env_file:
       - path: .env
         required: false
@@ -24,7 +24,7 @@ services:
       - ${STAGE1_CONFIG:-/app/configs/training/resnet50_classification.yaml}
       - --dataset
       - /workspace/data/dataset.csv
-      - --output-dir
+      - --save-dir
       - /workspace/experiments
       - --experiment-name
       - ${EXPERIMENT_NAME:-resnet50_classification}
@@ -42,7 +42,7 @@ services:
     build:
       context: .
       target: cpu
-    image: compcars-cpu:${IMAGE_TAG:-2.2.0}
+    image: compcars-cpu:${IMAGE_TAG:-2.2.1}
     env_file:
       - path: .env
         required: false
@@ -67,13 +67,13 @@ services:
       - --experiment-dir
       - /workspace/experiments/${EXPERIMENT_NAME:-resnet50_classification}
       - --output-dir
-      - /workspace/results
+      - /workspace/results/${EXPERIMENT_NAME:-resnet50_classification}
 
   dev-test:
     build:
       context: .
       target: dev
-    image: compcars-dev:${IMAGE_TAG:-2.2.0}
+    image: compcars-dev:${IMAGE_TAG:-2.2.1}
     profiles: ["test"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

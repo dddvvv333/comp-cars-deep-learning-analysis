@@ -61,6 +61,9 @@ __all__ = [
 _LOG_CONTEXT: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "compcars_log_context", default=None
 )
+_ACTIVE_METRIC_LOGGER: contextvars.ContextVar[MetricLogger | None] = (
+    contextvars.ContextVar("compcars_active_metric_logger", default=None)
+)
 
 _STANDARD_RECORD_ATTRS: frozenset[str] = frozenset(
     {
@@ -490,8 +493,12 @@ def log_metrics(
     phase: str | None = None,
     prefix: str = "",
     logger: logging.Logger | None = None,
+    _emit_to_active: bool = True,
 ) -> dict[str, Any]:
     """Emit structured ML metrics through the logging subsystem.
+
+    When a :class:`MetricLogger` context manager is active, also appends the
+    emitted record to its ``metrics.jsonl`` file automatically.
 
     Args:
         metrics: Mapping of metric names to numeric/serializable values.
@@ -500,6 +507,8 @@ def log_metrics(
         phase: Optional phase identifier (e.g., ``"train"``, ``"reduction/umap"``).
         prefix: Optional human-readable message prefix.
         logger: Optional target logger (defaults to ``src.utils.logging`` logger).
+        _emit_to_active: Internal guard preventing duplicate writes when called
+            from :meth:`MetricLogger.log_metrics`.
 
     Returns:
         Structured record dictionary emitted to the logger.
@@ -521,15 +530,24 @@ def log_metrics(
         metrics_dict, epoch=epoch, step=step, phase=phase, prefix=prefix
     )
     target_logger.info(message, extra=extra)
-    return {
+    record = {
         "timestamp": _utc_now_iso(),
         **get_log_context(),
         **extra,
     }
+    if _emit_to_active:
+        active = _ACTIVE_METRIC_LOGGER.get()
+        if active is not None:
+            active._append_jsonl(record)
+    return record
 
 
 class MetricLogger:
-    """Structured ML logger that writes JSONL events to a ``metrics.jsonl`` file."""
+    """Structured ML logger that writes JSONL events to a ``metrics.jsonl`` file.
+
+    Can be used as a context manager to automatically capture module-level
+    :func:`log_metrics` calls emitted inside the block.
+    """
 
     def __init__(
         self,
@@ -545,6 +563,17 @@ class MetricLogger:
         """
         self.metrics_path = Path(metrics_path) if metrics_path is not None else None
         self._logger = logger if logger is not None else get_logger(__name__)
+        self._ctx_tokens: list[contextvars.Token[MetricLogger | None]] = []
+
+    def __enter__(self) -> MetricLogger:
+        """Activate this metric logger for nested :func:`log_metrics` calls."""
+        self._ctx_tokens.append(_ACTIVE_METRIC_LOGGER.set(self))
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        """Restore the previously active metric logger."""
+        if self._ctx_tokens:
+            _ACTIVE_METRIC_LOGGER.reset(self._ctx_tokens.pop())
 
     def _append_jsonl(self, payload: dict[str, Any]) -> None:
         """Append a single JSON object line to ``self.metrics_path``."""
@@ -576,6 +605,7 @@ class MetricLogger:
             phase=phase,
             prefix=prefix,
             logger=self._logger,
+            _emit_to_active=False,
         )
         self._append_jsonl(record)
         return record

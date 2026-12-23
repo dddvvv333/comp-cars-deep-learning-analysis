@@ -51,6 +51,7 @@ from src.utils.logging import (
     get_logger,
     log_context,
 )
+from src.utils.reproducibility import collect_run_metadata, seed_everything
 
 warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
@@ -876,10 +877,13 @@ class EmbeddingsPipeline:
                 mode=mode,
             ),
             experiment_log_files(experiment_dir),
-        ):
-            metric_logger = MetricLogger(
+            MetricLogger(
                 experiment_dir / "metrics.jsonl", logger=logger
-            )
+            ) as metric_logger,
+        ):
+            seed = int(self.config.get("seed", DEFAULT_SEED))
+            seed_everything(seed)
+            self.results["provenance"] = collect_run_metadata()
             metric_logger.log_hyperparams(self.config)
             try:
                 self.load_from_experiment_dir(
@@ -911,13 +915,27 @@ class EmbeddingsPipeline:
                         self.results["comparison"]["performance_improvement"]
                     )
                 else:
-                    phase_key = "baseline" if mode == "baseline" else "finetuned"
+                    phase_key = (
+                        "baseline_analysis"
+                        if mode == "baseline"
+                        else "finetuned_analysis"
+                    )
                     phase_data = self.results.get(phase_key, {})
                     if isinstance(phase_data, dict):
+                        reduction_info = phase_data.get("reduction", {})
+                        clustering_info = phase_data.get("clustering", {})
                         summary_metrics = {
                             "mode": mode,
-                            "best_reduction": phase_data.get("best_reduction"),
-                            "best_clustering": phase_data.get("best_clustering"),
+                            "best_reduction": (
+                                reduction_info.get("best_method")
+                                if isinstance(reduction_info, dict)
+                                else None
+                            ),
+                            "best_clustering": (
+                                clustering_info.get("best_method")
+                                if isinstance(clustering_info, dict)
+                                else None
+                            ),
                         }
                 if summary_metrics:
                     metric_logger.log_summary(summary_metrics)

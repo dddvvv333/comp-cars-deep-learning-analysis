@@ -156,6 +156,77 @@ def build_gcs_rsync_command(
     )
 
 
+def _sync_from_gcs_python(
+    gcs_uri: str,
+    local_dir: Path,
+    *,
+    delete_unmatched: bool = False,
+) -> list[str]:
+    """Download a GCS prefix using the optional ``google-cloud-storage`` SDK."""
+    from google.cloud import storage  # type: ignore[import-not-found]
+
+    bucket_name, prefix = parse_gcs_uri(gcs_uri)
+    client = storage.Client()
+    bucket = client.bucket(bucket_name)
+    normalized_prefix = f"{prefix}/" if prefix else ""
+
+    downloaded_rel: set[Path] = set()
+    for blob in client.list_blobs(bucket, prefix=normalized_prefix):
+        if blob.name.endswith("/"):
+            continue
+        rel_name = (
+            blob.name[len(normalized_prefix) :]
+            if normalized_prefix and blob.name.startswith(normalized_prefix)
+            else blob.name
+        )
+        rel_path = Path(rel_name)
+        target = local_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        blob.download_to_filename(str(target))
+        downloaded_rel.add(rel_path)
+
+    if delete_unmatched:
+        for existing in list(local_dir.rglob("*")):
+            if (
+                existing.is_file()
+                and existing.relative_to(local_dir) not in downloaded_rel
+            ):
+                existing.unlink()
+
+    return ["python:google-cloud-storage", "download", gcs_uri, str(local_dir)]
+
+
+def _sync_to_gcs_python(
+    local_dir: Path,
+    gcs_uri: str,
+    *,
+    delete_unmatched: bool = False,
+) -> list[str]:
+    """Upload a local directory using the optional ``google-cloud-storage`` SDK."""
+    from google.cloud import storage
+
+    bucket_name, prefix = parse_gcs_uri(gcs_uri)
+    client = storage.Client()
+    bucket = client.bucket(bucket_name)
+    normalized_prefix = f"{prefix}/" if prefix else ""
+
+    uploaded_names: set[str] = set()
+    for file_path in local_dir.rglob("*"):
+        if not file_path.is_file():
+            continue
+        rel_posix = file_path.relative_to(local_dir).as_posix()
+        blob_name = f"{normalized_prefix}{rel_posix}"
+        bucket.blob(blob_name).upload_from_filename(str(file_path))
+        uploaded_names.add(blob_name)
+
+    if delete_unmatched:
+        for blob in client.list_blobs(bucket, prefix=normalized_prefix):
+            if blob.name not in uploaded_names and not blob.name.endswith("/"):
+                blob.delete()
+
+    return ["python:google-cloud-storage", "upload", str(local_dir), gcs_uri]
+
+
 def sync_from_gcs(
     gcs_uri: str,
     local_dir: str | Path,
@@ -165,6 +236,10 @@ def sync_from_gcs(
 ) -> list[str]:
     """Synchronize a GCS prefix down to a local directory.
 
+    Uses ``gcloud storage rsync`` (or ``gsutil`` fallback) when available, and
+    falls back to the optional ``google-cloud-storage`` Python SDK when neither
+    CLI is installed.
+
     Args:
         gcs_uri: Source GCS URI (``gs://bucket/prefix``).
         local_dir: Local destination directory (created if missing).
@@ -172,18 +247,32 @@ def sync_from_gcs(
         delete_unmatched: If ``True``, remove local files absent from GCS.
 
     Returns:
-        The rsync command list that was built (and executed unless
+        The sync command descriptor list that was built (and executed unless
         ``dry_run`` is ``True``).
 
     Raises:
         ValueError: If ``gcs_uri`` is invalid.
-        RuntimeError: If neither ``gcloud`` nor ``gsutil`` is available.
+        RuntimeError: If neither ``gcloud``/``gsutil`` nor
+            ``google-cloud-storage`` is available.
         subprocess.CalledProcessError: If the sync command exits non-zero.
     """
     parse_gcs_uri(gcs_uri)
     destination = Path(local_dir)
     if not dry_run:
         destination.mkdir(parents=True, exist_ok=True)
+
+    has_cli = shutil.which("gcloud") is not None or shutil.which("gsutil") is not None
+    if not has_cli and not dry_run:
+        try:
+            logger.info(
+                "Downloading from GCS via google-cloud-storage SDK",
+                extra={"source": gcs_uri, "destination": str(destination)},
+            )
+            return _sync_from_gcs_python(
+                gcs_uri, destination, delete_unmatched=delete_unmatched
+            )
+        except ImportError:
+            pass
 
     cmd = build_gcs_rsync_command(
         gcs_uri,
@@ -211,6 +300,10 @@ def sync_to_gcs(
 ) -> list[str]:
     """Synchronize a local directory up to a GCS prefix.
 
+    Uses ``gcloud storage rsync`` (or ``gsutil`` fallback) when available, and
+    falls back to the optional ``google-cloud-storage`` Python SDK when neither
+    CLI is installed.
+
     Args:
         local_dir: Existing local source directory.
         gcs_uri: Destination GCS URI (``gs://bucket/prefix``).
@@ -218,20 +311,34 @@ def sync_to_gcs(
         delete_unmatched: If ``True``, remove GCS objects absent locally.
 
     Returns:
-        The rsync command list that was built (and executed unless
+        The sync command descriptor list that was built (and executed unless
         ``dry_run`` is ``True``).
 
     Raises:
         ValueError: If ``gcs_uri`` is invalid.
         FileNotFoundError: If ``local_dir`` does not exist or is not a
             directory.
-        RuntimeError: If neither ``gcloud`` nor ``gsutil`` is available.
+        RuntimeError: If neither ``gcloud``/``gsutil`` nor
+            ``google-cloud-storage`` is available.
         subprocess.CalledProcessError: If the sync command exits non-zero.
     """
     parse_gcs_uri(gcs_uri)
     source = Path(local_dir)
     if not source.is_dir():
         raise FileNotFoundError(f"Local source directory does not exist: {source}")
+
+    has_cli = shutil.which("gcloud") is not None or shutil.which("gsutil") is not None
+    if not has_cli and not dry_run:
+        try:
+            logger.info(
+                "Uploading to GCS via google-cloud-storage SDK",
+                extra={"source": str(source), "destination": gcs_uri},
+            )
+            return _sync_to_gcs_python(
+                source, gcs_uri, delete_unmatched=delete_unmatched
+            )
+        except ImportError:
+            pass
 
     cmd = build_gcs_rsync_command(
         str(source),

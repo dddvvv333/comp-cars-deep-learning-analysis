@@ -12,10 +12,14 @@ import torch
 import src.utils as utils_pkg
 from src.utils import (
     NumpyJSONEncoder,
+    collect_run_metadata,
     convert_numpy_keys,
     load_embedding_array,
+    make_dataloader_worker_init_fn,
+    make_torch_generator,
     safe_json_dump,
     safe_json_dumps,
+    seed_everything,
     to_numpy,
 )
 
@@ -85,14 +89,42 @@ class TestIOAndJSONUtils:
             json.dumps(object(), cls=NumpyJSONEncoder)
 
     @pytest.mark.unit
+    def test_reproducibility_helpers(self) -> None:
+        """``seed_everything``, worker init, generator, and metadata work."""
+        import random
+
+        from src.config.defaults import DEFAULT_SEED
+
+        assert DEFAULT_SEED == 333
+        assert seed_everything(333, deterministic=False) == 333
+        a_py, a_np, a_t = random.random(), float(np.random.rand()), float(torch.rand(1))
+        seed_everything(333, deterministic=True)
+        b_py, b_np, b_t = random.random(), float(np.random.rand()), float(torch.rand(1))
+        assert (a_py, a_np, a_t) == (b_py, b_np, b_t)
+
+        init_fn = make_dataloader_worker_init_fn(333)
+        init_fn(1)
+        gen = make_torch_generator(333)
+        assert isinstance(gen, torch.Generator)
+
+        meta = collect_run_metadata()
+        assert meta["package_version"] == "2.2.1"
+        assert "python_version" in meta
+        assert "platform" in meta
+
+    @pytest.mark.unit
     @pytest.mark.parametrize(
         "symbol",
         [
             "NumpyJSONEncoder",
+            "collect_run_metadata",
             "convert_numpy_keys",
             "load_embedding_array",
+            "make_dataloader_worker_init_fn",
+            "make_torch_generator",
             "safe_json_dump",
             "safe_json_dumps",
+            "seed_everything",
             "to_numpy",
         ],
     )

@@ -14,7 +14,6 @@ from .metric_learning_losses import (
     NTXentLossWrapper,
     TripletLossWrapper,
     create_metric_learning_loss,
-    create_miner,
 )
 from .vision_model import MultiViewVisionModel, VisionModelError, create_vision_model
 
@@ -31,9 +30,8 @@ __all__ = [
     "VisionModelError",
     "create_clip_model",
     "create_metric_learning_loss",
-    "create_miner",
     "create_vision_model",
 ]
 
-__version__ = "2.2.0"
+__version__ = "2.2.1"
 __author__ = "Diego Vega"

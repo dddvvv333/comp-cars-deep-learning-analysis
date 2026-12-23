@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -637,3 +638,140 @@ class TestTransformConfigReprAndFactory:
         assert cfg.augment is True
         assert cfg.normalize is True
         assert cfg(sample_image).shape == (3, 32, 32)
+
+
+class TestBugfixRegressions:
+    """Tests for v2.2.1 dataset bugfixes: label collision, bbox, and data_root."""
+
+    @pytest.mark.unit
+    def test_oneshot_test_split_no_label_collision(
+        self, synthetic_dataset_df: pd.DataFrame
+    ) -> None:
+        """All samples in a one-shot-enabled test split use label_encoder_full."""
+        from src.data.car_dataset import CarDataset
+
+        ds = CarDataset(
+            df=synthetic_dataset_df,
+            views=["front"],
+            min_images=3,
+            train_ratio=0.5,
+            val_ratio=0.25,
+            test_ratio=0.25,
+            include_oneshot_in_test=True,
+            oneshot_ratio=1.0,
+            seed=333,
+        )
+        meta = ds.get_split_metadata("test")
+        ds.set_split("test")
+        expected_map = {
+            str(cls): idx for idx, cls in enumerate(ds.label_encoder_full.classes_)
+        }
+        assert meta["class_names"] == [str(c) for c in ds.label_encoder_full.classes_]
+        for idx, (label_str, _paths) in enumerate(meta["samples"]):
+            assert int(meta["labels"][idx]) == expected_map[label_str]
+            loaded = ds[idx]
+            assert loaded is not None
+            assert int(loaded["labels"].item()) == expected_map[label_str]
+
+    @pytest.mark.unit
+    def test_use_bbox_passed_to_transform(self, tmp_path: Path) -> None:
+        """``CarDataset`` passes stored ``bbox`` values to ``TransformConfig``."""
+        import pandas as pd
+
+        from src.data.car_dataset import CarDataset
+
+        img_path = tmp_path / "img.jpg"
+        Image.new("RGB", (40, 40), color=(255, 0, 0)).save(img_path)
+        rows = []
+        for i in range(4):
+            rows.append(
+                {
+                    "image_name": f"img_{i}",
+                    "image_path": str(img_path),
+                    "released_year": "2020",
+                    "viewpoint": "front",
+                    "bbox": [5, 5, 25, 25],
+                    "make": "MakeA",
+                    "model": "ModelA",
+                    "type": "Sedan",
+                }
+            )
+        df = pd.DataFrame(rows)
+        seen_bboxes: list[Any] = []
+
+        class RecordingTransform(TransformConfig):
+            def __call__(self, image: Any, bbox: Any = None) -> Any:
+                seen_bboxes.append(bbox)
+                return super().__call__(image, bbox=bbox)
+
+        ds = CarDataset(
+            df=df,
+            views=["front"],
+            min_images=2,
+            train_ratio=0.5,
+            val_ratio=0.25,
+            test_ratio=0.25,
+            transform=RecordingTransform(
+                use_bbox=True, resize=(16, 16), normalize=False, augment=False
+            ),
+            seed=333,
+        )
+        ds.set_split("val")
+        sample = ds[0]
+        assert sample is not None
+        assert seen_bboxes == [[5, 5, 25, 25]]
+
+    @pytest.mark.unit
+    def test_data_root_resolves_relative_and_relocated_paths(
+        self, tmp_path: Path
+    ) -> None:
+        """``data_root`` resolves relative and relocated ``image/...`` paths."""
+        import pandas as pd
+
+        from src.data.car_dataset import CarDataset
+
+        img_file = tmp_path / "image" / "1" / "2" / "2020" / "a.jpg"
+        img_file.parent.mkdir(parents=True)
+        Image.new("RGB", (20, 20), color=(0, 128, 0)).save(img_file)
+
+        rel_path = "image/1/2/2020/a.jpg"
+        old_abs = "/old/machine/image/1/2/2020/a.jpg"
+        df = pd.DataFrame(
+            [
+                {
+                    "image_name": f"img_{i}",
+                    "image_path": rel_path if i % 2 == 0 else old_abs,
+                    "released_year": "2020",
+                    "viewpoint": "front",
+                    "make": "MakeA",
+                    "model": "ModelA",
+                    "type": "Sedan",
+                }
+                for i in range(4)
+            ]
+        )
+        ds = CarDataset(
+            df=df,
+            views=["front"],
+            min_images=2,
+            train_ratio=0.5,
+            val_ratio=0.25,
+            test_ratio=0.25,
+            data_root=tmp_path,
+            seed=333,
+        )
+        assert ds._resolve_image_path(rel_path) == img_file
+        assert ds._resolve_image_path(old_abs) == img_file
+
+    @pytest.mark.unit
+    def test_dataframe_maker_relative_paths(
+        self, synthetic_compcars_dir: Path
+    ) -> None:
+        """``DataFrameMaker.build_dataset(relative_paths=True)`` stores rel paths."""
+        from src.data.dataframe_maker import DataFrameMaker
+
+        maker = DataFrameMaker(synthetic_compcars_dir)
+        df = maker.build_dataset(relative_paths=True)
+        assert not df.empty
+        assert all(not Path(p).is_absolute() for p in df["image_path"])
+        assert all(p.startswith("image/") for p in df["image_path"])

@@ -37,6 +37,12 @@ from .logging import (
     parse_log_level,
     reset_log_context,
 )
+from .reproducibility import (
+    collect_run_metadata,
+    make_dataloader_worker_init_fn,
+    make_torch_generator,
+    seed_everything,
+)
 
 __all__ = [
     "ConsoleFormatter",
@@ -45,6 +51,7 @@ __all__ = [
     "NumpyJSONEncoder",
     "add_logging_arguments",
     "bind_log_context",
+    "collect_run_metadata",
     "configure_logging",
     "configure_logging_from_args",
     "convert_numpy_keys",
@@ -56,16 +63,19 @@ __all__ = [
     "load_embedding_array",
     "log_context",
     "log_metrics",
+    "make_dataloader_worker_init_fn",
+    "make_torch_generator",
     "parse_gcs_uri",
     "parse_log_level",
     "reset_log_context",
     "resolve_vertex_ai_env",
     "safe_json_dump",
     "safe_json_dumps",
+    "seed_everything",
     "sync_from_gcs",
     "sync_to_gcs",
     "to_numpy",
 ]
 
-__version__ = "2.2.0"
+__version__ = "2.2.1"
 __author__ = "Diego Vega"
