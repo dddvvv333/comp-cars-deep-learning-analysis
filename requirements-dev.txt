@@ -1,4 +1,0 @@
-# Development dependencies
-# Python 3.10
-
-pytest>=7.4.0

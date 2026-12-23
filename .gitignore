@@ -31,6 +31,10 @@ activate/
 coverage.xml
 htmlcov/
 
+# Type checking and linting caches
+.mypy_cache/
+.ruff_cache/
+
 # Optional virtualenv tool caches
 .tox/
 .nox/

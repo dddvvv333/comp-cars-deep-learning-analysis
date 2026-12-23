@@ -128,7 +128,7 @@ Los resultados indican que es posible identificar modelos de vehículos de forma
 
 - [`src/`](src): Módulos centrales orientados a objetos (`config`, `data`, `models`, `pipeline`, `utils`).
 - [`scripts/`](scripts): Scripts ejecutables para los *pipelines* de *fine-tuning* y *embeddings*, extracción (`JSON → CSV`), análisis estadístico y visualización.
-- [`configs/`](configs): Archivos de configuración experimental en YAML (`resnet50_*.yaml`, `vitb32_*.yaml`, `CLIP.yaml`).
+- [`configs/`](configs): Archivos de configuración experimental en YAML (`resnet50_*.yaml`, `vitb32_*.yaml`, `clip.yaml`).
 - [`tests/`](tests): Pruebas unitarias y de integración.
 - [`pyproject.toml`](pyproject.toml) y [`uv.lock`](uv.lock): Definición del proyecto y bloqueo de dependencias con `uv`.
 
@@ -152,10 +152,10 @@ uv sync
 
 ```bash
 # 1) Ajuste fino supervisado / multimodal (GPU-VM)
-uv run scripts/pipeline/Finetuning.py
+uv run scripts/pipeline/finetuning.py
 
 # 2) Embeddings, reducción de dimensionalidad y clustering con Optuna (CPU-VM)
-uv run scripts/pipeline/Embeddings.py
+uv run scripts/pipeline/embeddings.py
 
 # 3) Extracción tabular de resultados (JSON a CSV)
 uv run scripts/extraction/extract_vision_results.py

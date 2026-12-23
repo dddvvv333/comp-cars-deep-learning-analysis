@@ -1,0 +1,49 @@
+﻿# CLIP experiment configuration
+
+# Dataset
+views: ["front"]                        # Options: "front", "rear"
+class_granularity: "model+year"         # Options: "model", "model+year"
+min_images: 8                           # Minimum images per class
+train_ratio: 0.7                        # Proportion of data for training
+val_ratio: 0.15                         # Proportion of data for validation
+test_ratio: 0.15                        # Proportion of data for testing
+seed: 3                                 # Random seed for reproducibility
+image_size: [224, 224]                  # Target image resolution [H, W]
+grayscale: true                         # Grayscale conversion (true/false)
+use_bbox: true                          # Crop using bounding boxes (true/false)
+augment: true                           # Apply data augmentation (true/false)
+include_oneshot_in_test: true           # Include one-shot classes in test
+oneshot_ratio: 1.0                      # Ratio of one-shot classes to include
+description_include: "full"             # Options: "", "make", "model", "full"
+
+# Model
+model_type: "multimodal"                # Options: "vision", "textual", "multimodal"
+# Options: "clip-vit-base-patch32", "clip-vit-base-patch16", "clip-vit-large-patch14"
+model_name: "clip-vit-base-patch32"
+objective: "CLIP"                       # Options: "classification", "metric_learning", "CLIP"
+
+# Training pipeline
+sampling_strategy: "standard"           # Options: "standard", "pk"
+batch_size: 256                         # Batch size for DataLoader
+num_workers: 2                          # Number of parallel workers
+pin_memory: true                        # Pin memory for faster GPU transfer
+device: "cuda"                          # Options: "cuda", "cpu"
+
+# Optimizer configuration
+finetune_optimizer_type: "AdamW"        # Any torch.optim class (e.g., "Adam", "AdamW", "SGD")
+finetune_optimizer_weight_decay: 1.0e-1  # L2 regularization factor
+
+# Mixed precision
+use_amp: true                           # Automatic Mixed Precision (true/false)
+
+# CLIP multi-stage fine-tuning
+clip_finetuning_phases:
+  phase_1_text:
+    type: "text"                        # Options: "text", "vision"
+    lr: 1.0e-5                          # Learning rate for phase
+    epochs: 40                          # Maximum epochs
+    early_stopping:
+      patience: 8                       # Early stopping patience
+    save_best: true                     # Save best checkpoint (true/false)
+    warmup_steps: 100                   # LR scheduler warmup steps
+    num_text_layers: 12                 # Text transformer layers to unfreeze (-1 for all)

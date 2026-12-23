@@ -1,0 +1,1084 @@
+"""Vision model for multi-view vehicle clustering and classification.
+
+Provides a wrapper around torchvision pretrained backbones supporting
+fine-tuning, multi-view embedding extraction, classification, and
+metric-learning objectives.
+"""
+
+from __future__ import annotations
+
+import logging
+import warnings
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as functional
+import torchvision.models as models
+from pytorch_metric_learning.distances import CosineSimilarity, LpDistance
+from sklearn.preprocessing import StandardScaler
+from torch.utils.data import DataLoader
+from tqdm import tqdm
+
+from src.defaults import (
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_FINETUNE_EPOCHS,
+    DEFAULT_NUM_WORKERS,
+    DEFAULT_OBJECTIVE,
+    DEFAULT_PIN_MEMORY,
+    DEFAULT_USE_AMP,
+    DEFAULT_WARMUP_EPOCHS,
+    DEFAULT_WEIGHTS,
+    DEFAULT_WEIGHTS_FILENAME,
+    MODEL_CONFIGS,
+    SUPPORTED_MODEL_ATTRIBUTES,
+)
+
+from .base import setup_amp_scaler, validate_common_model_params
+
+__all__ = [
+    "MultiViewVisionModel",
+    "VisionModelError",
+    "create_vision_model",
+]
+
+warnings.filterwarnings("ignore")
+logging.getLogger(__name__).addHandler(logging.NullHandler())
+
+
+class VisionModelError(Exception):
+    """Domain-specific exception for vision model errors."""
+
+
+def _compute_batch_recalls(
+    embeddings: torch.Tensor,
+    labels: torch.Tensor,
+    k_values: Sequence[int] = (1, 3, 5),
+) -> dict[str, float]:
+    """Compute top-K recall percentages from a batch of embeddings and labels.
+
+    Args:
+        embeddings: Embedding tensor of shape ``[N, D]``.
+        labels: Integer label tensor of shape ``[N]``.
+        k_values: Values of K for recall@K computation.
+
+    Returns:
+        Dictionary mapping ``'top{k}'`` to recall percentage.
+    """
+    normalized = functional.normalize(embeddings, p=2, dim=1)
+    dist = torch.cdist(normalized, normalized, p=2)
+    dist.fill_diagonal_(float("inf"))
+    max_k = min(max(k_values), dist.shape[1])
+    _, indices = torch.topk(dist, k=max_k, largest=False)
+
+    recalls: dict[str, float] = {}
+    for k in k_values:
+        effective_k = min(k, max_k)
+        topk = labels[indices[:, :effective_k]]
+        correct_k = (topk == labels.unsqueeze(1)).any(dim=1).float().mean().item()
+        recalls[f"top{k}"] = correct_k * 100.0
+    return recalls
+
+
+class MultiViewVisionModel(nn.Module):
+    """Multi-view vision model for vehicle classification and metric learning.
+
+    Attributes:
+        name: Descriptive name of the model instance.
+        model_name: Torchvision model identifier.
+        weights: Pretrained weights identifier.
+        device: Compute device (CPU or GPU).
+        objective: Task objective (``'classification'`` or ``'metric_learning'``).
+        dataset: Dataset object with split metadata.
+        batch_size: DataLoader batch size.
+        model: Torchvision backbone with final layer replaced by Identity.
+        embedding_dim: Output dimension of the backbone.
+        head_layer: Classification head or Identity layer for metric learning.
+        train_loader: DataLoader for training.
+        val_loader: DataLoader for validation.
+        test_loader: DataLoader for testing.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        model_name: str,
+        weights: str = DEFAULT_WEIGHTS,
+        device: torch.device | None = None,
+        objective: str = DEFAULT_OBJECTIVE,
+        dataset_dict: dict[str, Any] | None = None,
+        batch_size: int = DEFAULT_BATCH_SIZE,
+        num_workers: int = DEFAULT_NUM_WORKERS,
+        pin_memory: bool = DEFAULT_PIN_MEMORY,
+    ) -> None:
+        """Initialize the multi-view vision model.
+
+        Args:
+            name: Descriptive model name.
+            model_name: Torchvision model identifier.
+            weights: Pretrained weights identifier.
+            device: Compute device.
+            objective: ``'classification'`` or ``'metric_learning'``.
+            dataset_dict: Dictionary containing dataset and DataLoaders.
+            batch_size: Batch size.
+            num_workers: Number of DataLoader workers.
+            pin_memory: Whether to pin memory in DataLoaders.
+
+        Raises:
+            VisionModelError: On initialization errors.
+            ValueError: If any parameter is invalid.
+        """
+        super().__init__()
+        self._validate_parameters(name, model_name, device, dataset_dict, batch_size)
+        if device is None or dataset_dict is None:
+            raise ValueError("device and dataset_dict must not be None")
+
+        self.name = name
+        self.model_name = model_name
+        self.weights = weights
+        self.device = device
+        self.objective = objective
+        self.dataset = dataset_dict["dataset"]
+        self.train_loader: DataLoader[Any] = dataset_dict["train_loader"]
+        self.val_loader: DataLoader[Any] = dataset_dict["val_loader"]
+        self.test_loader: DataLoader[Any] = dataset_dict["test_loader"]
+        self.batch_size = batch_size
+        self.num_workers = num_workers
+        self.pin_memory = pin_memory
+
+        self.model = self._initialize_base_model()
+        self.embedding_dim = self._extract_embedding_dimension()
+        self._replace_final_layer()
+
+        if self.objective == "classification":
+            self.head_layer: nn.Module = self._create_classification_layer()
+        elif self.objective == "metric_learning":
+            self.head_layer = nn.Identity()
+        else:
+            raise ValueError(
+                "objective must be 'classification' or 'metric_learning', "
+                f"got: '{self.objective}'"
+            )
+
+        self.model.to(self.device)
+        self.head_layer.to(self.device)
+
+        logging.info(f"Initialized {self.__class__.__name__}: {self.name}")
+        logging.info(f"Base model: {self.model_name} with weights: {self.weights}")
+        logging.info(
+            f"Objective: {self.objective} | Embedding dim: {self.embedding_dim} | "
+            f"Training classes: {self.dataset.get_num_classes_for_training()} | "
+            f"Total classes: {self.dataset.get_total_num_classes()}"
+        )
+
+    def _validate_parameters(
+        self,
+        name: str,
+        model_name: str,
+        device: torch.device | None,
+        dataset_dict: dict[str, Any] | None,
+        batch_size: int,
+    ) -> None:
+        """Validate constructor parameters.
+
+        Args:
+            name: Descriptive model name.
+            model_name: Torchvision model identifier.
+            device: Compute device.
+            dataset_dict: Dictionary containing dataset and DataLoaders.
+            batch_size: Batch size.
+
+        Raises:
+            ValueError: If any parameter value is invalid.
+        """
+        if not model_name or not isinstance(model_name, str):
+            raise ValueError("model_name must be a non-empty string")
+
+        validate_common_model_params(
+            name=name,
+            device=device,
+            dataset_dict=dataset_dict,
+            batch_size=batch_size,
+            allow_none_device=False,
+        )
+
+    def _initialize_base_model(self) -> nn.Module:
+        """Initialize the torchvision backbone.
+
+        Returns:
+            Initialized backbone module.
+
+        Raises:
+            VisionModelError: If loading the backbone fails.
+        """
+        try:
+            model: nn.Module = models.get_model(self.model_name, weights=self.weights)
+            logging.info(f"Base model loaded: {self.model_name}")
+            return model
+        except Exception as exc:
+            raise VisionModelError(
+                f"Failed to initialize model '{self.model_name}': {exc}"
+            ) from exc
+
+    def _extract_embedding_dimension(self) -> int:
+        """Determine the backbone's embedding dimensionality.
+
+        Returns:
+            Embedding dimensionality.
+
+        Raises:
+            VisionModelError: If the dimension cannot be determined.
+        """
+        for model_family, config in MODEL_CONFIGS.items():
+            if model_family in self.model_name.lower() and hasattr(
+                self.model, config["feature_attr"]
+            ):
+                layer = getattr(self.model, config["feature_attr"])
+                if hasattr(layer, config["feature_key"]):
+                    return int(getattr(layer, config["feature_key"]))
+                if hasattr(layer, "head") and hasattr(
+                    layer.head, config["feature_key"]
+                ):
+                    return int(getattr(layer.head, config["feature_key"]))
+
+        for attr_name in SUPPORTED_MODEL_ATTRIBUTES:
+            if hasattr(self.model, attr_name):
+                layer = getattr(self.model, attr_name)
+                if hasattr(layer, "in_features"):
+                    return int(layer.in_features)
+                if hasattr(layer, "head") and hasattr(layer.head, "in_features"):
+                    return int(layer.head.in_features)
+                if isinstance(layer, nn.Sequential) and len(layer) > 0:
+                    last_layer = layer[-1]
+                    if hasattr(last_layer, "in_features"):
+                        in_features: Any = last_layer.in_features
+                        return int(in_features)
+
+        raise VisionModelError(
+            f"Could not determine embedding dimension for '{self.model_name}'. "
+            "Consider adding an entry to MODEL_CONFIGS."
+        )
+
+    def _replace_final_layer(self) -> None:
+        """Replace the backbone's final classification layer with an Identity.
+
+        Raises:
+            VisionModelError: If the final layer cannot be replaced.
+        """
+        final_layer = nn.Identity()
+        for config in MODEL_CONFIGS.values():
+            if hasattr(self.model, config["feature_attr"]):
+                setattr(self.model, config["feature_attr"], final_layer)
+                logging.debug("Final layer replaced (model-specific config)")
+                return
+
+        for attr_name in SUPPORTED_MODEL_ATTRIBUTES:
+            if hasattr(self.model, attr_name):
+                setattr(self.model, attr_name, final_layer)
+                logging.debug("Final layer replaced (generic attribute search)")
+                return
+
+        raise VisionModelError(
+            f"Could not replace the final layer for '{self.model_name}'"
+        )
+
+    def _create_classification_layer(self) -> nn.Module:
+        """Create the linear classification head.
+
+        Returns:
+            Initialized linear layer mapping concatenated view features to classes.
+        """
+        input_dim = self.embedding_dim * self.dataset.num_views
+        output_dim = self.dataset.get_num_classes_for_training()
+        layer = nn.Linear(input_dim, output_dim)
+        nn.init.xavier_uniform_(layer.weight)
+        nn.init.zeros_(layer.bias)
+        logging.debug(f"Classification head created: {input_dim} -> {output_dim}")
+        return layer
+
+    def _extract_batch_features(self, images: torch.Tensor) -> torch.Tensor:
+        """Flatten multi-view images through the backbone and concatenate views.
+
+        Args:
+            images: Tensor of shape ``[B, C, H, W]`` or ``[B, V, C, H, W]``.
+
+        Returns:
+            Feature tensor of shape ``[B, V * D]``.
+        """
+        if images.ndim == 4:
+            images = images.unsqueeze(1)
+        batch_size, num_views, channels, height, width = images.shape
+        images_reshaped = images.view(batch_size * num_views, channels, height, width)
+        features: torch.Tensor = self.model(images_reshaped)
+        return features.view(batch_size, num_views, -1).flatten(start_dim=1)
+
+    def extract_embeddings(
+        self,
+        dataloader: DataLoader[Any],
+        apply_scaling: bool = True,
+        show_progress: bool = True,
+    ) -> torch.Tensor:
+        """Extract embeddings from a DataLoader.
+
+        Args:
+            dataloader: DataLoader supplying image batches.
+            apply_scaling: Whether to apply ``StandardScaler`` to the output.
+            show_progress: Whether to display a progress bar.
+
+        Returns:
+            Extracted embedding tensor.
+
+        Raises:
+            VisionModelError: On extraction errors.
+        """
+        try:
+            self.model.eval()
+            embeddings: list[torch.Tensor] = []
+
+            with torch.no_grad():
+                iterator = (
+                    tqdm(dataloader, desc="Extracting embeddings", leave=False)
+                    if show_progress
+                    else dataloader
+                )
+                for batch in iterator:
+                    images = batch["images"].to(self.device)
+                    batch_embeddings = self.forward(images)
+                    embeddings.append(batch_embeddings.cpu())
+
+            all_embeddings = torch.cat(embeddings, dim=0)
+
+            if apply_scaling:
+                scaler = StandardScaler()
+                scaled = scaler.fit_transform(all_embeddings.numpy())
+                return torch.tensor(scaled, dtype=torch.float32)
+
+            return all_embeddings
+
+        except Exception as exc:
+            raise VisionModelError(f"Failed to extract embeddings: {exc}") from exc
+
+    def extract_val_embeddings(self, apply_scaling: bool = True) -> torch.Tensor:
+        """Extract embeddings from the validation set.
+
+        Args:
+            apply_scaling: Whether to apply ``StandardScaler``.
+
+        Returns:
+            Validation embeddings tensor.
+        """
+        return self.extract_embeddings(self.val_loader, apply_scaling=apply_scaling)
+
+    def extract_test_embeddings(self, apply_scaling: bool = True) -> torch.Tensor:
+        """Extract embeddings from the test set.
+
+        Args:
+            apply_scaling: Whether to apply ``StandardScaler``.
+
+        Returns:
+            Test embeddings tensor.
+        """
+        return self.extract_embeddings(self.test_loader, apply_scaling=apply_scaling)
+
+    def finetune(
+        self,
+        criterion: nn.Module,
+        optimizer: torch.optim.Optimizer,
+        epochs: int = DEFAULT_FINETUNE_EPOCHS,
+        warmup_epochs: int = DEFAULT_WARMUP_EPOCHS,
+        scheduler: Any = None,
+        early_stopping: dict[str, Any] | None = None,
+        save_best: bool = True,
+        checkpoint_dir: str | Path | None = None,
+        use_amp: bool = DEFAULT_USE_AMP,
+        gradient_clip_value: float | None = None,
+    ) -> dict[str, list[Any]]:
+        """Fine-tune the vision model.
+
+        Args:
+            criterion: Loss function.
+            optimizer: Optimizer instance.
+            epochs: Total training epochs.
+            warmup_epochs: Number of warm-up epochs.
+            scheduler: Optional LR scheduler applied after warm-up.
+            early_stopping: Early-stopping configuration dictionary.
+            save_best: Whether to save the best checkpoint.
+            checkpoint_dir: Directory for saving checkpoints.
+            use_amp: Whether to enable Automatic Mixed Precision.
+            gradient_clip_value: Optional maximum gradient norm.
+
+        Returns:
+            Dictionary containing per-epoch training and validation history.
+
+        Raises:
+            VisionModelError: On training errors.
+        """
+        try:
+            history: dict[str, list[Any]] = {
+                "train_loss": [],
+                "val_loss": [],
+                "val_accuracy": [],
+                "val_recall@1": [],
+                "val_recall@3": [],
+                "val_recall@5": [],
+            }
+
+            best_val_loss = float("inf")
+            best_epoch = 0
+            patience_counter = 0
+            best_model_state = None
+            best_head_state = None
+
+            warmup_scheduler = None
+            if warmup_epochs > 0:
+                warmup_scheduler = self._create_warmup_scheduler(
+                    optimizer, warmup_epochs
+                )
+
+            early_stop_patience = (
+                early_stopping.get("patience", 10) if early_stopping else None
+            )
+            restore_best_weights = (
+                early_stopping.get("restore_best_weights", True)
+                if early_stopping
+                else save_best
+            )
+
+            use_amp, scaler = setup_amp_scaler(self.device, use_amp)
+            logging.info(
+                f"Starting fine-tuning: epochs={epochs}, warmup={warmup_epochs}, "
+                f"AMP={use_amp}"
+            )
+
+            last_epoch = 0
+            for epoch in range(epochs):
+                last_epoch = epoch
+                train_loss = self._train_epoch(
+                    criterion,
+                    optimizer,
+                    epoch,
+                    epochs,
+                    use_amp=use_amp,
+                    scaler=scaler,
+                    gradient_clip_value=gradient_clip_value,
+                )
+
+                val_loss, val_accuracy, val_recalls = self._validate_epoch(
+                    criterion, epoch, epochs
+                )
+
+                if warmup_scheduler and epoch < warmup_epochs:
+                    warmup_scheduler.step()
+                elif scheduler:
+                    if isinstance(
+                        scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau
+                    ):
+                        scheduler.step(val_loss)
+                    else:
+                        scheduler.step()
+
+                history["train_loss"].append(train_loss)
+                history["val_loss"].append(val_loss)
+                history["val_accuracy"].append(val_accuracy)
+                history["val_recall@1"].append(
+                    val_recalls["top1"] if val_recalls else None
+                )
+                history["val_recall@3"].append(
+                    val_recalls["top3"] if val_recalls else None
+                )
+                history["val_recall@5"].append(
+                    val_recalls["top5"] if val_recalls else None
+                )
+
+                log_msg = (
+                    f"Epoch {epoch + 1}/{epochs} | "
+                    f"Train Loss: {train_loss:.4f} | "
+                    f"Val Loss: {val_loss:.4f}"
+                )
+                if self.objective == "classification":
+                    log_msg += f" | Val Acc: {val_accuracy:.2f}%"
+                if val_recalls:
+                    log_msg += (
+                        f" | Recall@1: {val_recalls['top1']:.2f}%"
+                        f" | Recall@3: {val_recalls['top3']:.2f}%"
+                        f" | Recall@5: {val_recalls['top5']:.2f}%"
+                    )
+                logging.info(log_msg)
+
+                if val_loss < best_val_loss:
+                    best_val_loss = val_loss
+                    best_epoch = epoch
+                    patience_counter = 0
+
+                    if restore_best_weights:
+                        best_model_state = {
+                            k: v.cpu().clone()
+                            for k, v in self.model.state_dict().items()
+                        }
+                        best_head_state = {
+                            k: v.cpu().clone()
+                            for k, v in self.head_layer.state_dict().items()
+                        }
+                        logging.info(
+                            f"Best model saved to memory (epoch {epoch + 1}, "
+                            f"val_loss={val_loss:.4f})"
+                        )
+
+                    if save_best and checkpoint_dir:
+                        self._save_checkpoint(checkpoint_dir, epoch, val_loss, "best")
+                        logging.info(
+                            f"Checkpoint saved: "
+                            f"{checkpoint_dir}/checkpoint_epoch_{epoch}_best.pth"
+                        )
+                elif early_stopping:
+                    patience_counter += 1
+                    logging.debug(
+                        f"No improvement "
+                        f"(patience: {patience_counter}/{early_stop_patience})"
+                    )
+
+                if (
+                    early_stopping
+                    and early_stop_patience is not None
+                    and patience_counter >= early_stop_patience
+                ):
+                    logging.info(f"Early stopping at epoch {epoch + 1}")
+                    logging.info(
+                        f"Best val_loss: {best_val_loss:.4f} at epoch {best_epoch + 1}"
+                    )
+                    logging.info(f"Epochs without improvement: {patience_counter}")
+                    break
+
+            if (
+                restore_best_weights
+                and best_model_state is not None
+                and best_head_state is not None
+            ):
+                logging.info(
+                    f"Restoring best model weights (epoch {best_epoch + 1}, "
+                    f"val_loss={best_val_loss:.4f})"
+                )
+                self.model.load_state_dict(best_model_state)
+                self.head_layer.load_state_dict(best_head_state)
+                self.model.to(self.device)
+                self.head_layer.to(self.device)
+            else:
+                logging.info(f"Using final epoch weights (epoch {last_epoch + 1})")
+
+            logging.info("Fine-tuning complete.")
+            return history
+
+        except Exception as exc:
+            raise VisionModelError(f"Fine-tuning failed: {exc}") from exc
+
+    def _create_warmup_scheduler(
+        self,
+        optimizer: torch.optim.Optimizer,
+        warmup_epochs: int,
+    ) -> torch.optim.lr_scheduler.LambdaLR:
+        """Create a linear warm-up LR scheduler.
+
+        Args:
+            optimizer: Optimizer to schedule.
+            warmup_epochs: Number of warm-up epochs.
+
+        Returns:
+            Configured ``LambdaLR`` warm-up scheduler.
+        """
+
+        def lr_lambda(current_epoch: int) -> float:
+            if current_epoch < warmup_epochs:
+                return float(current_epoch + 1) / warmup_epochs
+            return 1.0
+
+        return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+
+    def _train_epoch(
+        self,
+        criterion: nn.Module,
+        optimizer: torch.optim.Optimizer,
+        epoch: int,
+        total_epochs: int,
+        use_amp: bool = False,
+        scaler: torch.amp.GradScaler | None = None,
+        gradient_clip_value: float | None = None,
+    ) -> float:
+        """Run one training epoch.
+
+        Args:
+            criterion: Loss function.
+            optimizer: Optimizer instance.
+            epoch: Zero-based epoch index.
+            total_epochs: Total number of epochs.
+            use_amp: Whether AMP is active.
+            scaler: Optional ``GradScaler`` for AMP.
+            gradient_clip_value: Optional maximum gradient norm.
+
+        Returns:
+            Average training loss for the epoch.
+
+        Raises:
+            VisionModelError: If the model objective is unknown.
+        """
+        self.model.train()
+        total_loss = 0.0
+        num_batches = len(self.train_loader)
+        device_type = "cuda" if self.device.type == "cuda" else "cpu"
+
+        with tqdm(
+            self.train_loader,
+            desc=f"Epoch {epoch + 1}/{total_epochs} [Train]",
+            leave=False,
+        ) as pbar:
+            for batch in pbar:
+                images = batch["images"].to(self.device)
+                labels = batch["labels"].to(self.device)
+                optimizer.zero_grad()
+
+                with torch.amp.autocast(device_type=device_type, enabled=use_amp):
+                    embeddings = self._extract_batch_features(images)
+                    if self.objective == "classification":
+                        outputs = self.head_layer(embeddings)
+                        loss = criterion(outputs, labels)
+                    elif self.objective == "metric_learning":
+                        loss = criterion(embeddings, labels)
+                    else:
+                        raise VisionModelError(f"Unknown objective: '{self.objective}'")
+
+                if use_amp and scaler is not None:
+                    scaler.scale(loss).backward()
+                    if gradient_clip_value is not None:
+                        scaler.unscale_(optimizer)
+                        torch.nn.utils.clip_grad_norm_(
+                            self.model.parameters(), gradient_clip_value
+                        )
+                        torch.nn.utils.clip_grad_norm_(
+                            self.head_layer.parameters(), gradient_clip_value
+                        )
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    if gradient_clip_value is not None:
+                        torch.nn.utils.clip_grad_norm_(
+                            self.model.parameters(), gradient_clip_value
+                        )
+                        torch.nn.utils.clip_grad_norm_(
+                            self.head_layer.parameters(), gradient_clip_value
+                        )
+                    optimizer.step()
+
+                total_loss += loss.item()
+                pbar.set_postfix({"loss": f"{loss.item():.4f}"})
+
+        return total_loss / num_batches
+
+    def _validate_epoch(
+        self,
+        criterion: nn.Module,
+        epoch: int,
+        total_epochs: int,
+    ) -> tuple[float, float, dict[str, float] | None]:
+        """Run one validation epoch.
+
+        Args:
+            criterion: Loss function.
+            epoch: Zero-based epoch index.
+            total_epochs: Total number of epochs.
+
+        Returns:
+            Tuple of ``(avg_loss, accuracy, recall_metrics_or_none)``.
+        """
+        self.model.eval()
+        self.head_layer.eval()
+
+        total_loss = 0.0
+        correct_cls = 0
+        total_cls_samples = 0
+        running_emb: list[torch.Tensor] = []
+        running_lbl: list[torch.Tensor] = []
+
+        with (
+            torch.no_grad(),
+            tqdm(
+                self.val_loader,
+                desc=f"Epoch {epoch + 1}/{total_epochs} [Val]",
+                leave=False,
+            ) as pbar,
+        ):
+            for batch in pbar:
+                images = batch["images"].to(self.device)
+                labels = batch["labels"].to(self.device)
+                emb = self._extract_batch_features(images)
+
+                if self.objective == "classification":
+                    outputs = self.head_layer(emb)
+                    loss = criterion(outputs, labels)
+                    total_loss += loss.item()
+
+                    preds = outputs.argmax(1)
+                    correct_cls += int((preds == labels).sum().item())
+                    total_cls_samples += int(labels.size(0))
+
+                    acc = 100.0 * correct_cls / max(1, total_cls_samples)
+                    pbar.set_postfix(
+                        {
+                            "loss": f"{(total_loss / (pbar.n + 1)):.4f}",
+                            "acc": f"{acc:.2f}%",
+                        }
+                    )
+                else:
+                    loss = criterion(emb, labels)
+                    total_loss += loss.item()
+                    running_emb.append(emb.cpu())
+                    running_lbl.append(labels.cpu())
+
+                    if len(running_emb) > 1:
+                        recalls = _compute_batch_recalls(
+                            torch.cat(running_emb, dim=0),
+                            torch.cat(running_lbl, dim=0),
+                        )
+                        pbar.set_postfix(
+                            {
+                                "loss": f"{(total_loss / (pbar.n + 1)):.4f}",
+                                "top1": f"{recalls['top1']:.2f}%",
+                                "top3": f"{recalls['top3']:.2f}%",
+                                "top5": f"{recalls['top5']:.2f}%",
+                            }
+                        )
+
+        avg_loss = total_loss / len(self.val_loader)
+        if self.objective == "classification":
+            final_acc = 100.0 * correct_cls / max(1, total_cls_samples)
+            return avg_loss, final_acc, None
+
+        final_recalls = _compute_batch_recalls(
+            torch.cat(running_emb, dim=0),
+            torch.cat(running_lbl, dim=0),
+        )
+        return avg_loss, 0.0, final_recalls
+
+    def evaluate(
+        self,
+        dataloader: DataLoader[Any] | None = None,
+        distance_metric: str = "cosine",
+        k_values: Sequence[int] = (1, 3, 5),
+    ) -> dict[str, Any]:
+        """Evaluate the model using accuracy or KNN recall@K.
+
+        Args:
+            dataloader: DataLoader to evaluate. Defaults to ``val_loader``.
+            distance_metric: Distance metric (``'cosine'`` or ``'euclidean'``).
+            k_values: K values for recall@K.
+
+        Returns:
+            Dictionary of evaluation metrics.
+
+        Raises:
+            ValueError: If ``distance_metric`` is unsupported.
+            VisionModelError: If the model objective is unknown.
+        """
+        if dataloader is None:
+            dataloader = self.val_loader
+
+        self.model.eval()
+        self.head_layer.eval()
+
+        query_emb_list: list[torch.Tensor] = []
+        query_lbl_list: list[torch.Tensor] = []
+
+        with torch.no_grad():
+            for batch in tqdm(
+                dataloader, desc="Extracting query embeddings", leave=False
+            ):
+                images = batch["images"].to(self.device)
+                labels = batch["labels"]
+                embeddings = self._extract_batch_features(images)
+                query_emb_list.append(embeddings.cpu())
+                query_lbl_list.append(labels)
+
+        query_embeddings = torch.cat(query_emb_list, dim=0)
+        query_labels = torch.cat(query_lbl_list, dim=0)
+
+        if self.objective == "classification":
+            outputs = self.head_layer(query_embeddings.to(self.device))
+            _, predicted = outputs.max(1)
+            predicted = predicted.cpu()
+            correct = int((predicted == query_labels).sum().item())
+            accuracy = 100.0 * correct / len(query_labels)
+            return {
+                "accuracy": accuracy,
+                "correct": correct,
+                "total": len(query_labels),
+                "method": "classification",
+            }
+
+        if self.objective == "metric_learning":
+            if distance_metric == "cosine":
+                distance: Any = CosineSimilarity()
+            elif distance_metric == "euclidean":
+                distance = LpDistance(p=2, normalize_embeddings=False)
+            else:
+                raise ValueError(f"Unsupported distance metric: '{distance_metric}'")
+
+            ref_emb_list: list[torch.Tensor] = []
+            ref_lbl_list: list[torch.Tensor] = []
+            with torch.no_grad():
+                for batch in tqdm(
+                    self.train_loader,
+                    desc="Extracting reference embeddings",
+                    leave=False,
+                ):
+                    images = batch["images"].to(self.device)
+                    labels = batch["labels"]
+                    embeddings = self._extract_batch_features(images)
+                    ref_emb_list.append(embeddings.cpu())
+                    ref_lbl_list.append(labels)
+
+            reference_embeddings = torch.cat(ref_emb_list, dim=0)
+            reference_labels = torch.cat(ref_lbl_list, dim=0)
+
+            if distance_metric == "cosine":
+                query_embeddings = functional.normalize(query_embeddings, p=2, dim=1)
+                reference_embeddings = functional.normalize(
+                    reference_embeddings, p=2, dim=1
+                )
+
+            dist_matrix = distance(query_embeddings, reference_embeddings)
+            results: dict[str, Any] = {
+                "method": "metric_learning_inference",
+                "distance_metric": distance_metric,
+                "num_reference": len(reference_labels),
+                "num_query": len(query_labels),
+            }
+
+            max_k = min(max(k_values), len(reference_labels))
+            _, indices = torch.topk(dist_matrix, k=max_k, dim=1, largest=False)
+
+            for k in k_values:
+                effective_k = min(k, max_k)
+                topk_indices = indices[:, :effective_k]
+                topk_labels = reference_labels[topk_indices]
+                correct_mask = (topk_labels == query_labels.unsqueeze(1)).any(dim=1)
+                results[f"recall@{k}"] = correct_mask.float().mean().item() * 100.0
+
+            results["accuracy"] = results.get("recall@1", 0.0)
+            return results
+
+        raise VisionModelError(f"Unknown objective: '{self.objective}'")
+
+    def save_model(self, save_path: str | Path, **kwargs: Any) -> None:
+        """Save the full model checkpoint to disk.
+
+        Args:
+            save_path: Directory in which to write the checkpoint file.
+            **kwargs: Extra metadata stored in the checkpoint.
+        """
+        save_path = Path(save_path)
+        save_path.mkdir(parents=True, exist_ok=True)
+        model_path = save_path / DEFAULT_WEIGHTS_FILENAME
+
+        checkpoint = {
+            "model_state_dict": self.model.state_dict(),
+            "head_layer_state_dict": self.head_layer.state_dict(),
+            "model_config": {
+                "name": self.name,
+                "model_name": self.model_name,
+                "weights": self.weights,
+                "embedding_dim": self.embedding_dim,
+                "num_classes": self.dataset.get_num_classes_for_training(),
+                "num_views": self.dataset.num_views,
+            },
+            "metadata": kwargs,
+        }
+
+        torch.save(checkpoint, model_path)
+        logging.info(f"Model saved to: {model_path}")
+
+    def load_model(self, load_path: str | Path) -> dict[str, Any]:
+        """Load a previously saved checkpoint.
+
+        Args:
+            load_path: Directory containing the checkpoint file.
+
+        Returns:
+            Checkpoint metadata dictionary.
+
+        Raises:
+            VisionModelError: If the checkpoint cannot be found or loaded.
+        """
+        load_path = Path(load_path)
+        model_path = load_path / DEFAULT_WEIGHTS_FILENAME
+
+        if not model_path.exists():
+            raise VisionModelError(f"No checkpoint found at: {model_path}")
+
+        try:
+            checkpoint = torch.load(model_path, map_location=self.device)
+            self.model.load_state_dict(checkpoint["model_state_dict"])
+            self.head_layer.load_state_dict(checkpoint["head_layer_state_dict"])
+
+            config = checkpoint.get("model_config", {})
+            num_training_classes = self.dataset.get_num_classes_for_training()
+            if config.get("num_classes") != num_training_classes:
+                logging.warning(
+                    f"Class count mismatch: checkpoint={config.get('num_classes')}, "
+                    f"current={num_training_classes}"
+                )
+
+            logging.info(f"Model loaded from: {model_path}")
+            metadata: dict[str, Any] = checkpoint.get("metadata", {})
+            return metadata
+
+        except Exception as exc:
+            raise VisionModelError(f"Failed to load model: {exc}") from exc
+
+    def _save_checkpoint(
+        self,
+        checkpoint_dir: str | Path,
+        epoch: int,
+        accuracy: float,
+        suffix: str = "",
+    ) -> None:
+        """Save an intermediate training checkpoint.
+
+        Args:
+            checkpoint_dir: Directory in which to write the checkpoint.
+            epoch: Current epoch index.
+            accuracy: Metric value to record.
+            suffix: Optional filename suffix.
+        """
+        checkpoint_dir = Path(checkpoint_dir)
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        filename = (
+            f"checkpoint_epoch_{epoch}_{suffix}.pth"
+            if suffix
+            else f"checkpoint_epoch_{epoch}.pth"
+        )
+        checkpoint = {
+            "epoch": epoch,
+            "model_state_dict": self.model.state_dict(),
+            "head_layer_state_dict": self.head_layer.state_dict(),
+            "accuracy": accuracy,
+            "model_config": {
+                "name": self.name,
+                "model_name": self.model_name,
+                "embedding_dim": self.embedding_dim,
+            },
+        }
+        torch.save(checkpoint, checkpoint_dir / filename)
+
+    def forward(self, images: torch.Tensor) -> torch.Tensor:
+        """Extract L2-normalized multi-view embeddings averaged over views.
+
+        Args:
+            images: Input tensor of shape ``[B, C, H, W]`` or ``[B, V, C, H, W]``.
+
+        Returns:
+            L2-normalized embeddings of shape ``[B, D]``.
+        """
+        if images.ndim == 4:
+            images = images.unsqueeze(1)
+
+        batch_size, num_views, channels, height, width = images.shape
+        images_reshaped = images.view(batch_size * num_views, channels, height, width)
+
+        self.model.eval()
+        with torch.no_grad():
+            embeddings: torch.Tensor = self.model(images_reshaped)
+
+        embeddings = embeddings.view(batch_size, num_views, -1).mean(dim=1)
+        normalized: torch.Tensor = embeddings / embeddings.norm(dim=1, keepdim=True)
+        return normalized
+
+    def get_model_info(self) -> dict[str, Any]:
+        """Return a summary dictionary of model configuration and size.
+
+        Returns:
+            Dictionary of model metadata and parameter counts.
+        """
+        return {
+            "name": self.name,
+            "model_name": self.model_name,
+            "weights": self.weights,
+            "device": str(self.device),
+            "batch_size": self.batch_size,
+            "embedding_dim": self.embedding_dim,
+            "num_classes": self.dataset.get_num_classes_for_training(),
+            "num_total_classes": self.dataset.get_total_num_classes(),
+            "num_views": self.dataset.num_views,
+            "total_parameters": sum(p.numel() for p in self.parameters()),
+            "trainable_parameters": sum(
+                p.numel() for p in self.parameters() if p.requires_grad
+            ),
+            "model_size_mb": sum(
+                p.numel() * p.element_size() for p in self.parameters()
+            )
+            / (1024**2),
+        }
+
+    def __str__(self) -> str:
+        """Return a human-readable summary of the model.
+
+        Returns:
+            Formatted summary string.
+        """
+        info = self.get_model_info()
+        return (
+            f"MultiViewVisionModel(\n"
+            f"  name='{info['name']}',\n"
+            f"  base_model='{info['model_name']}',\n"
+            f"  device='{info['device']}',\n"
+            f"  classes={info['num_classes']},\n"
+            f"  views={info['num_views']},\n"
+            f"  batch_size={info['batch_size']},\n"
+            f"  parameters={info['total_parameters']:,}\n"
+            f")"
+        )
+
+    def __repr__(self) -> str:
+        """Return a concise string representation for debugging.
+
+        Returns:
+            Formatted representation string.
+        """
+        return f"MultiViewVisionModel(name='{self.name}', model='{self.model_name}')"
+
+
+def create_vision_model(
+    model_name: str,
+    dataset_dict: dict[str, Any],
+    device: torch.device | None = None,
+    weights: str = "DEFAULT",
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    **kwargs: Any,
+) -> MultiViewVisionModel:
+    """Create and return a ``MultiViewVisionModel`` instance.
+
+    Args:
+        model_name: Torchvision model identifier.
+        dataset_dict: Dictionary containing dataset and DataLoaders.
+        device: Compute device. Defaults to CUDA if available, else CPU.
+        weights: Pretrained weights identifier.
+        batch_size: Batch size.
+        **kwargs: Extra keyword arguments forwarded to ``MultiViewVisionModel``.
+
+    Returns:
+        Initialized ``MultiViewVisionModel``.
+    """
+    if device is None:
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    name = kwargs.pop("name", f"{model_name.title()}_MultiView")
+
+    return MultiViewVisionModel(
+        name=name,
+        model_name=model_name,
+        weights=weights,
+        device=device,
+        dataset_dict=dataset_dict,
+        batch_size=batch_size,
+        **kwargs,
+    )

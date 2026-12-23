@@ -129,7 +129,7 @@ The results indicate that vehicle models can be identified in an unsupervised wa
 
 - [`src/`](src): Core object-oriented modules (`config`, `data`, `models`, `pipeline`, `utils`).
 - [`scripts/`](scripts): Executable scripts for the fine-tuning and embeddings pipelines, extraction (`JSON → CSV`), statistical analysis and visualization.
-- [`configs/`](configs): Experimental configuration files in YAML (`resnet50_*.yaml`, `vitb32_*.yaml`, `CLIP.yaml`).
+- [`configs/`](configs): Experimental configuration files in YAML (`resnet50_*.yaml`, `vitb32_*.yaml`, `clip.yaml`).
 - [`tests/`](tests): Unit and integration tests.
 - [`pyproject.toml`](pyproject.toml) and [`uv.lock`](uv.lock): Project definition and dependency lock with `uv`.
 
@@ -153,10 +153,10 @@ uv sync
 
 ```bash
 # 1) Supervised / multimodal fine-tuning (GPU-VM)
-uv run scripts/pipeline/Finetuning.py
+uv run scripts/pipeline/finetuning.py
 
 # 2) Embeddings, dimensionality reduction and clustering with Optuna (CPU-VM)
-uv run scripts/pipeline/Embeddings.py
+uv run scripts/pipeline/embeddings.py
 
 # 3) Tabular extraction of results (JSON to CSV)
 uv run scripts/extraction/extract_vision_results.py

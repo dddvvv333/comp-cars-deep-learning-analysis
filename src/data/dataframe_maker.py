@@ -1,22 +1,15 @@
-"""
-CSV dataset builder for the CompCars dataset.
+"""CSV dataset builder for the CompCars dataset.
 
-This module provides a class to construct and save a structured dataset from
-the Comprehensive Cars (CompCars) dataset, processing images, metadata, and
-labels to produce a clean CSV file.
-
-Public API:
-    CompCarsDatasetError: Domain-specific exception.
-    DataFrameMaker: Builds the CompCars CSV dataset.
-    create_compcars_dataset: Convenience factory function.
+Constructs and saves a structured dataset DataFrame from the raw CompCars
+directory layout, processing images, metadata, and label annotations.
 """
 
 from __future__ import annotations
 
 import logging
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Union
 import warnings
+from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import scipy.io
@@ -33,72 +26,58 @@ from src.defaults import (
 
 __all__ = ["CompCarsDatasetError", "DataFrameMaker", "create_compcars_dataset"]
 
-warnings.filterwarnings('ignore')
+warnings.filterwarnings("ignore")
 logging.getLogger(__name__).addHandler(logging.NullHandler())
 
 
 class CompCarsDatasetError(Exception):
     """Domain-specific exception for CompCars dataset errors."""
-    pass
 
 
 class DataFrameMaker:
     """Build a structured CSV dataset from the raw CompCars dataset.
 
-    Processes vehicle images, metadata, and bounding-box annotations to
-    produce a clean pandas DataFrame that can be saved as a CSV file.
-
     Attributes:
         base_path: Root directory of the CompCars dataset.
-        images_folder: Sub-directory containing the images.
-        labels_folder: Sub-directory containing the label annotations.
-        misc_folder: Sub-directory containing metadata files.
+        images_folder: Subdirectory containing the images.
+        labels_folder: Subdirectory containing label annotations.
+        misc_folder: Subdirectory containing metadata files.
         attributes_df: DataFrame with per-model vehicle attributes.
-        make_mapping: Dict mapping make IDs to make names.
-        model_mapping: Dict mapping model IDs to model names.
-        type_mapping: Dict mapping type IDs to type names.
+        make_mapping: Mapping from make IDs to make names.
+        model_mapping: Mapping from model IDs to model names.
+        type_mapping: Mapping from type IDs to type names.
         dataset_df: Final processed DataFrame.
-
-    Example:
-        >>> maker = DataFrameMaker("/path/to/CompCarsDataset")
-        >>> maker.load_metadata()
-        >>> dataset = maker.build_dataset()
-        >>> maker.save_dataset("output.csv")
-
-    Raises:
-        CompCarsDatasetError: For dataset-specific errors.
-        FileNotFoundError: When required files or directories are missing.
     """
-    
-    def __init__(self, base_path: Union[str, Path]) -> None:
-        """Initialise the dataset builder.
+
+    def __init__(self, base_path: str | Path) -> None:
+        """Initialize the dataset builder.
 
         Args:
             base_path: Root directory of the CompCars dataset.
 
         Raises:
-            CompCarsDatasetError: If ``base_path`` does not exist.
+            CompCarsDatasetError: If ``base_path`` or required subfolders are missing.
         """
         self.base_path = Path(base_path)
         if not self.base_path.exists():
             raise CompCarsDatasetError(f"Base path does not exist: {self.base_path}")
 
-        self.images_folder = self.base_path / 'image'
-        self.labels_folder = self.base_path / 'label'
-        self.misc_folder = self.base_path / 'misc'
+        self.images_folder = self.base_path / "image"
+        self.labels_folder = self.base_path / "label"
+        self.misc_folder = self.base_path / "misc"
 
         self._validate_folder_structure()
 
-        self.attributes_df: Optional[pd.DataFrame] = None
-        self.make_mapping: Optional[Dict[str, str]] = None
-        self.model_mapping: Optional[Dict[str, str]] = None
-        self.type_mapping: Optional[Dict[str, str]] = None
-        self.dataset_df: Optional[pd.DataFrame] = None
+        self.attributes_df: pd.DataFrame | None = None
+        self.make_mapping: dict[str, str] | None = None
+        self.model_mapping: dict[str, str] | None = None
+        self.type_mapping: dict[str, str] | None = None
+        self.dataset_df: pd.DataFrame | None = None
 
-        logging.info(f"DataFrameMaker initialised for: {self.base_path}")
+        logging.info(f"DataFrameMaker initialized for: {self.base_path}")
 
     def _validate_folder_structure(self) -> None:
-        """Check that all required dataset sub-directories exist.
+        """Check that all required dataset subdirectories exist.
 
         Raises:
             CompCarsDatasetError: If any required folder is missing.
@@ -113,14 +92,10 @@ class DataFrameMaker:
             )
 
     def _load_metadata(self) -> None:
-        """Load the metadata files needed to build the dataset.
-
-        Reads the vehicle attributes CSV and the make/model/type mappings
-        from the ``misc`` directory.
+        """Load metadata files required to build the dataset.
 
         Raises:
-            CompCarsDatasetError: If loading fails for any reason.
-            FileNotFoundError: If required metadata files are absent.
+            CompCarsDatasetError: If loading metadata fails.
         """
         try:
             logging.info("Loading dataset metadata...")
@@ -129,8 +104,8 @@ class DataFrameMaker:
             if not attributes_path.exists():
                 raise FileNotFoundError(f"Attributes file not found: {attributes_path}")
 
-            self.attributes_df = pd.read_csv(attributes_path, sep=' ')
-            self.attributes_df['model_id'] = self.attributes_df['model_id'].astype(str)
+            self.attributes_df = pd.read_csv(attributes_path, sep=" ")
+            self.attributes_df["model_id"] = self.attributes_df["model_id"].astype(str)
 
             self._load_mat_mappings()
 
@@ -140,10 +115,10 @@ class DataFrameMaker:
             raise CompCarsDatasetError(f"Error loading metadata: {exc}") from exc
 
     def _load_mat_mappings(self) -> None:
-        """Load make, model, and type name mappings from .mat files.
+        """Load make, model, and type name mappings from ``.mat`` files.
 
         Raises:
-            FileNotFoundError: If any required .mat file is missing.
+            FileNotFoundError: If any required ``.mat`` file is missing.
         """
         make_model_path = self.misc_folder / MAKE_MODEL_FILE
         car_type_path = self.misc_folder / CAR_TYPE_FILE
@@ -157,16 +132,22 @@ class DataFrameMaker:
         make_model_mat = scipy.io.loadmat(make_model_path)
         car_type_mat = scipy.io.loadmat(car_type_path)
 
-        make_names = self._extract_mat_strings(make_model_mat['make_names'])
-        model_names = self._extract_mat_strings(make_model_mat['model_names'], allow_empty=True)
-        car_types = [str(x[0]) for x in car_type_mat['types'][0]]
+        make_names = self._extract_mat_strings(make_model_mat["make_names"])
+        model_names = self._extract_mat_strings(
+            make_model_mat["model_names"], allow_empty=True
+        )
+        car_types = [str(x[0]) for x in car_type_mat["types"][0]]
 
         self.make_mapping = {str(i + 1): name for i, name in enumerate(make_names)}
         self.model_mapping = {str(i + 1): name for i, name in enumerate(model_names)}
         self.type_mapping = {str(i + 1): name for i, name in enumerate(car_types)}
-        self.type_mapping['0'] = UNKNOWN_TYPE
+        self.type_mapping["0"] = UNKNOWN_TYPE
 
-    def _extract_mat_strings(self, mat_array: Any, allow_empty: bool = False) -> List[str]:
+    def _extract_mat_strings(
+        self,
+        mat_array: Any,
+        allow_empty: bool = False,
+    ) -> list[str]:
         """Extract strings from a MATLAB cell array.
 
         Args:
@@ -182,28 +163,24 @@ class DataFrameMaker:
             if len(x) > 0 and len(x[0]) > 0:
                 result.append(str(x[0][0]))
             elif allow_empty:
-                result.append('')
+                result.append("")
             else:
-                result.append('Unknown')
+                result.append("Unknown")
         return result
 
     def _process_image_data(
         self,
         image_path: Path,
-        viewpoint_filter: Set[int] = DEFAULT_VIEWPOINT_FILTER
-    ) -> Optional[Dict[str, Any]]:
+        viewpoint_filter: set[int] | frozenset[int] = DEFAULT_VIEWPOINT_FILTER,
+    ) -> dict[str, Any] | None:
         """Process metadata for a single image.
 
         Args:
             image_path: Path to the image file.
-            viewpoint_filter: Set of allowed viewpoint IDs.
+            viewpoint_filter: Allowed viewpoint IDs.
 
         Returns:
-            Dict with the image data, or ``None`` if the image should be
-            filtered out.
-
-        Raises:
-            CompCarsDatasetError: If a critical processing error occurs.
+            Image metadata dictionary, or ``None`` if filtered out or invalid.
         """
         try:
             label_path = self._get_label_path(image_path)
@@ -214,7 +191,7 @@ class DataFrameMaker:
             relative_path = image_path.relative_to(self.images_folder)
             path_parts = relative_path.parts
 
-            if len(path_parts) != 4:  # expected: make_id/model_id/year/image_name
+            if len(path_parts) != 4:
                 logging.warning(f"Unexpected path structure: {relative_path}")
                 return None
 
@@ -226,13 +203,13 @@ class DataFrameMaker:
                 return None
 
             return {
-                'image_name': image_name.replace('.jpg', ''),
-                'image_path': str(image_path),
-                'make_id': make_id,
-                'model_id': model_id,
-                'released_year': released_year,
-                'viewpoint': viewpoint,
-                'bbox': bbox,
+                "image_name": image_name.replace(".jpg", ""),
+                "image_path": str(image_path),
+                "make_id": make_id,
+                "model_id": model_id,
+                "released_year": released_year,
+                "viewpoint": viewpoint,
+                "bbox": bbox,
             }
 
         except Exception as exc:
@@ -240,7 +217,7 @@ class DataFrameMaker:
             return None
 
     def _get_label_path(self, image_path: Path) -> Path:
-        """Return the label file path that corresponds to an image path.
+        """Return the label file path corresponding to an image path.
 
         Args:
             image_path: Path to the image file.
@@ -251,11 +228,11 @@ class DataFrameMaker:
         return Path(
             str(image_path)
             .replace(str(self.images_folder), str(self.labels_folder))
-            .replace('.jpg', '.txt')
+            .replace(".jpg", ".txt")
         )
 
-    def _parse_label_file(self, label_path: Path) -> tuple[int, List[float]]:
-        """Parse a label file and return the viewpoint and bounding box.
+    def _parse_label_file(self, label_path: Path) -> tuple[int, list[float]]:
+        """Parse a label file and return viewpoint ID and bounding box.
 
         Args:
             label_path: Path to the ``.txt`` label file.
@@ -263,9 +240,9 @@ class DataFrameMaker:
         Returns:
             Tuple of ``(viewpoint_id, bbox_coordinates)``.
         """
-        with open(label_path, 'r', encoding='utf-8') as f:
+        with open(label_path, encoding="utf-8") as f:
             viewpoint = int(f.readline().strip())
-            f.readline()  
+            f.readline()
             bb_coords = f.readline().strip()
 
         bbox = [float(coord) for coord in bb_coords.split()]
@@ -273,13 +250,13 @@ class DataFrameMaker:
 
     def build_dataset(
         self,
-        viewpoint_filter: Set[int] = DEFAULT_VIEWPOINT_FILTER,
-        columns_to_keep: Optional[List[str]] = None
+        viewpoint_filter: set[int] | frozenset[int] = DEFAULT_VIEWPOINT_FILTER,
+        columns_to_keep: list[str] | None = None,
     ) -> pd.DataFrame:
-        """Build the full dataset by processing every image in the dataset.
+        """Build the full dataset by processing every image in the dataset tree.
 
         Args:
-            viewpoint_filter: Set of viewpoint IDs to include.
+            viewpoint_filter: Viewpoint IDs to include.
             columns_to_keep: Columns to retain in the final DataFrame.
 
         Returns:
@@ -298,7 +275,7 @@ class DataFrameMaker:
 
         dataset_list = []
 
-        for image_path in self.images_folder.rglob('*.jpg'):
+        for image_path in self.images_folder.rglob("*.jpg"):
             data = self._process_image_data(image_path, viewpoint_filter)
             if data:
                 dataset_list.append(data)
@@ -318,39 +295,48 @@ class DataFrameMaker:
         """Map numeric IDs to human-readable names in ``dataset_df``.
 
         Raises:
-            CompCarsDatasetError: If the mappings have not been loaded yet.
+            CompCarsDatasetError: If dataset or metadata mappings are not loaded.
         """
-        self.dataset_df['viewpoint'] = self.dataset_df['viewpoint'].map(VIEWPOINT_MAPPING)
+        if (
+            self.dataset_df is None
+            or self.attributes_df is None
+            or self.make_mapping is None
+            or self.model_mapping is None
+            or self.type_mapping is None
+        ):
+            raise CompCarsDatasetError("Dataset and metadata must be loaded first.")
 
-        self.dataset_df = self.dataset_df.merge(
-            self.attributes_df, on='model_id', how='left'
+        self.dataset_df["viewpoint"] = self.dataset_df["viewpoint"].map(
+            VIEWPOINT_MAPPING
         )
-
-        self.dataset_df['make'] = self.dataset_df['make_id'].map(self.make_mapping)
-        self.dataset_df['model'] = self.dataset_df['model_id'].map(self.model_mapping)
-        self.dataset_df['type'] = (
-            self.dataset_df['type']
-            .astype(int)
-            .astype(str)
-            .map(self.type_mapping)
+        self.dataset_df = self.dataset_df.merge(
+            self.attributes_df, on="model_id", how="left"
+        )
+        self.dataset_df["make"] = self.dataset_df["make_id"].map(self.make_mapping)
+        self.dataset_df["model"] = self.dataset_df["model_id"].map(self.model_mapping)
+        self.dataset_df["type"] = (
+            self.dataset_df["type"].astype(int).astype(str).map(self.type_mapping)
         )
 
     def _log_dataset_stats(self) -> None:
         """Log summary statistics for the built dataset."""
+        if self.dataset_df is None:
+            return
+
         logging.info(f"Final dataset: {len(self.dataset_df)} images")
 
-        viewpoint_counts = self.dataset_df['viewpoint'].value_counts().to_dict()
+        viewpoint_counts = self.dataset_df["viewpoint"].value_counts().to_dict()
         logging.info(f"Viewpoint distribution: {viewpoint_counts}")
 
-        type_counts = self.dataset_df['type'].value_counts().head(5).to_dict()
+        type_counts = self.dataset_df["type"].value_counts().head(5).to_dict()
         logging.info(f"Top-5 vehicle types: {type_counts}")
 
-    def save_dataset(self, output_path: Union[str, Path], **kwargs) -> None:
+    def save_dataset(self, output_path: str | Path, **kwargs: Any) -> None:
         """Save the dataset to a CSV file.
 
         Args:
             output_path: Destination path for the CSV file.
-            **kwargs: Extra keyword arguments forwarded to ``pandas.DataFrame.to_csv()``.
+            **kwargs: Extra keyword arguments forwarded to ``DataFrame.to_csv()``.
 
         Raises:
             CompCarsDatasetError: If no dataset has been built yet.
@@ -363,51 +349,59 @@ class DataFrameMaker:
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-        csv_params = {'index': False, 'encoding': 'utf-8'}
+        csv_params: dict[str, Any] = {"index": False, "encoding": "utf-8"}
         csv_params.update(kwargs)
 
         self.dataset_df.to_csv(output_path, **csv_params)
         logging.info(f"Dataset saved to: {output_path}")
 
-    def get_dataset_summary(self) -> Dict[str, Any]:
+    def get_dataset_summary(self) -> dict[str, Any]:
         """Return a statistical summary of the built dataset.
 
         Returns:
-            Dict with summary statistics.
+            Dictionary with summary statistics.
 
         Raises:
             CompCarsDatasetError: If no dataset has been built yet.
         """
         if self.dataset_df is None:
-            raise CompCarsDatasetError(
-                "No dataset built. Call build_dataset() first."
-            )
+            raise CompCarsDatasetError("No dataset built. Call build_dataset() first.")
 
         return {
-            'total_images': len(self.dataset_df),
-            'viewpoint_distribution': self.dataset_df['viewpoint'].value_counts().to_dict(),
-            'make_distribution': self.dataset_df['make'].value_counts().head(10).to_dict(),
-            'type_distribution': self.dataset_df['type'].value_counts().to_dict(),
-            'year_range': (
-                self.dataset_df['released_year'].min(),
-                self.dataset_df['released_year'].max(),
+            "total_images": len(self.dataset_df),
+            "viewpoint_distribution": (
+                self.dataset_df["viewpoint"].value_counts().to_dict()
             ),
-            'columns': list(self.dataset_df.columns),
+            "make_distribution": (
+                self.dataset_df["make"].value_counts().head(10).to_dict()
+            ),
+            "type_distribution": self.dataset_df["type"].value_counts().to_dict(),
+            "year_range": (
+                self.dataset_df["released_year"].min(),
+                self.dataset_df["released_year"].max(),
+            ),
+            "columns": list(self.dataset_df.columns),
         }
 
     def __repr__(self) -> str:
-        """Return an unambiguous string representation for debugging."""
+        """Return an unambiguous string representation for debugging.
+
+        Returns:
+            Formatted representation string.
+        """
         status = "built" if self.dataset_df is not None else "not built"
         size = len(self.dataset_df) if self.dataset_df is not None else 0
-        return f"DataFrameMaker(base_path={self.base_path}, dataset={status}, size={size})"
+        return (
+            f"DataFrameMaker(base_path={self.base_path}, dataset={status}, size={size})"
+        )
 
 
 def create_compcars_dataset(
-    base_path: Union[str, Path],
-    output_path: Union[str, Path],
-    viewpoint_filter: Set[int] = DEFAULT_VIEWPOINT_FILTER,
+    base_path: str | Path,
+    output_path: str | Path,
+    viewpoint_filter: set[int] | frozenset[int] = DEFAULT_VIEWPOINT_FILTER,
 ) -> pd.DataFrame:
-    """Convenience function to build a full CompCars CSV dataset in one call.
+    """Build and save a full CompCars CSV dataset in one call.
 
     Args:
         base_path: Root directory of the CompCars dataset.

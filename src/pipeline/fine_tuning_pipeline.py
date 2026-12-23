@@ -1,0 +1,743 @@
+"""Fine-tuning pipeline for vision and vision-language models."""
+
+from __future__ import annotations
+
+import logging
+import os
+import warnings
+from collections.abc import Iterable
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import torch
+from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
+
+from src.config.transform_config import create_standard_transform
+from src.data.car_dataset import create_car_dataset
+from src.defaults import (
+    CLIP_DEFAULT_FINETUNING_PHASES,
+    DEFAULT_BACKBONE_LR,
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_CLASS_GRANULARITY,
+    DEFAULT_CLIP_MODEL_NAME,
+    DEFAULT_DESCRIPTION_INCLUDE,
+    DEFAULT_FINETUNE_CRITERION,
+    DEFAULT_FINETUNE_EPOCHS,
+    DEFAULT_FINETUNE_OPTIMIZER_TYPE,
+    DEFAULT_GRADIENT_CLIP_VALUE,
+    DEFAULT_GRAYSCALE,
+    DEFAULT_HEAD_LR,
+    DEFAULT_K,
+    DEFAULT_MODEL_NAME,
+    DEFAULT_MODEL_TYPE,
+    DEFAULT_NUM_WORKERS,
+    DEFAULT_OBJECTIVE,
+    DEFAULT_P,
+    DEFAULT_PATIENCE,
+    DEFAULT_PIN_MEMORY,
+    DEFAULT_RESIZE,
+    DEFAULT_SCHEDULER_TYPE,
+    DEFAULT_SEED,
+    DEFAULT_USE_AMP,
+    DEFAULT_USE_AUGMENT,
+    DEFAULT_USE_BBOX,
+    DEFAULT_USE_EARLY_STOPPING,
+    DEFAULT_USE_SCHEDULER,
+    DEFAULT_VIEWS,
+    DEFAULT_WARMUP_EPOCHS,
+    DEFAULT_WEIGHT_DECAY,
+    DEFAULT_WEIGHTS,
+)
+from src.models.clip_model import create_clip_model
+from src.models.metric_learning_losses import create_metric_learning_loss
+from src.models.vision_model import create_vision_model
+from src.utils.io_utils import archive_directory_to_zip
+from src.utils.json_utils import safe_json_dump
+
+warnings.filterwarnings("ignore")
+logging.getLogger(__name__).addHandler(logging.NullHandler())
+
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
+
+__all__ = [
+    "FineTuningPipeline",
+    "FineTuningPipelineError",
+    "create_finetuning_pipeline",
+]
+
+_METRIC_LEARNING_LOSSES = (
+    "triplet",
+    "contrastive",
+    "arcface",
+    "ntxent",
+    "multisimilarity",
+    "multi_similarity",
+    "CLIPLoss",
+)
+
+
+class FineTuningPipelineError(Exception):
+    """Custom exception for fine-tuning pipeline errors."""
+
+
+def _split_weight_decay_params(
+    named_parameters: Iterable[tuple[str, torch.nn.Parameter]],
+    no_decay_terms: tuple[str, ...] = ("bn", "bias", "norm"),
+) -> tuple[list[torch.nn.Parameter], list[torch.nn.Parameter]]:
+    """Split trainable parameters into weight-decay and no-decay groups.
+
+    Args:
+        named_parameters: Iterable of ``(name, parameter)`` tuples.
+        no_decay_terms: Substrings marking parameters excluded from weight decay.
+
+    Returns:
+        Tuple of ``(params_with_decay, params_no_decay)``.
+    """
+    with_decay: list[torch.nn.Parameter] = []
+    no_decay: list[torch.nn.Parameter] = []
+    for name, param in named_parameters:
+        if not param.requires_grad:
+            continue
+        if any(term in name for term in no_decay_terms):
+            no_decay.append(param)
+        else:
+            with_decay.append(param)
+    return with_decay, no_decay
+
+
+class FineTuningPipeline:
+    """Pipeline for fine-tuning vision and vision-language models.
+
+    Attributes:
+        config: Pipeline configuration dictionary.
+        df: DataFrame with dataset records.
+        experiment_name: Experiment identifier string.
+        model_type: ``'vision'`` or ``'clip'``.
+        dataset_dict: Dictionary containing dataset, DataLoaders, and sampler.
+        model: Initialized model instance or ``None``.
+        results: Dictionary storing experiment outputs and metrics.
+    """
+
+    def __init__(
+        self,
+        config: dict[str, Any],
+        df: pd.DataFrame,
+        experiment_name: str | None = None,
+        model_type: str = "vision",
+    ) -> None:
+        """Initialize the fine-tuning pipeline.
+
+        Args:
+            config: Pipeline configuration dictionary.
+            df: DataFrame with dataset records.
+            experiment_name: Optional experiment name.
+            model_type: Model type (``'vision'`` or ``'clip'``).
+        """
+        self.config = config
+        self.df = df
+        self.experiment_name = (
+            experiment_name or f"finetune_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        )
+        self.model_type = model_type
+        self.dataset_dict: dict[str, Any] | None = None
+        self.model: Any = None
+        self.results: dict[str, Any] = {
+            "config": config.copy(),
+            "experiment_name": self.experiment_name,
+            "start_time": datetime.now().isoformat(),
+        }
+        logging.info(f"Initialized FineTuningPipeline: {self.experiment_name}")
+
+    def create_dataset(self) -> None:
+        """Create the dataset and DataLoaders with percentage-based splits."""
+        augment = self.config.get("augment", DEFAULT_USE_AUGMENT)
+        image_size = tuple(self.config.get("image_size", DEFAULT_RESIZE))
+        train_transform = create_standard_transform(
+            size=image_size,
+            grayscale=self.config.get("grayscale", DEFAULT_GRAYSCALE),
+            use_bbox=self.config.get("use_bbox", DEFAULT_USE_BBOX),
+            augment=augment,
+        )
+        val_transform = create_standard_transform(
+            size=image_size,
+            grayscale=self.config.get("grayscale", DEFAULT_GRAYSCALE),
+            use_bbox=self.config.get("use_bbox", DEFAULT_USE_BBOX),
+            augment=False,
+        )
+
+        objective = self.config.get("objective", DEFAULT_OBJECTIVE)
+        sampling_strategy = self.config.get("sampling_strategy", "standard")
+        if sampling_strategy == "standard" and objective == "metric_learning":
+            sampling_strategy = "pk"
+            logging.info(
+                f"Auto-configuring sampling_strategy='pk' for objective='{objective}'"
+            )
+
+        self.dataset_dict = create_car_dataset(
+            df=self.df,
+            views=self.config.get("views", DEFAULT_VIEWS),
+            min_images=self.config.get("min_images", 5),
+            train_ratio=self.config.get("train_ratio", 0.7),
+            val_ratio=self.config.get("val_ratio", 0.2),
+            test_ratio=self.config.get("test_ratio", 0.1),
+            train_transform=train_transform,
+            val_transform=val_transform,
+            batch_size=self.config.get("batch_size", DEFAULT_BATCH_SIZE),
+            num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
+            seed=self.config.get("seed", DEFAULT_SEED),
+            sampling_strategy=sampling_strategy,
+            p_classes=self.config.get("p_classes", DEFAULT_P),
+            k_samples=self.config.get("k_samples", DEFAULT_K),
+            class_granularity=self.config.get(
+                "class_granularity", DEFAULT_CLASS_GRANULARITY
+            ),
+            model_type=self.config.get("model_type", DEFAULT_MODEL_TYPE),
+            description_include=self.config.get(
+                "description_include", DEFAULT_DESCRIPTION_INCLUDE
+            ),
+            include_oneshot_in_test=self.config.get("include_oneshot_in_test", False),
+            oneshot_ratio=self.config.get("oneshot_ratio", 0.1),
+        )
+
+        logging.info(
+            f"Dataset created with objective='{objective}', "
+            f"sampling_strategy='{sampling_strategy}'"
+        )
+        self.results["dataset_stats"] = self.dataset_dict[
+            "dataset"
+        ].get_dataset_statistics()
+
+    def create_model(self) -> None:
+        """Create and initialize the vision or CLIP model.
+
+        Raises:
+            FineTuningPipelineError: If the dataset has not been created yet.
+        """
+        if self.dataset_dict is None:
+            raise FineTuningPipelineError(
+                "Dataset not created. Run create_dataset() first."
+            )
+
+        device = torch.device(self.config.get("device", "cpu"))
+        if self.model_type == "vision":
+            model_name = self.config.get("model_name", DEFAULT_MODEL_NAME)
+            self.model = create_vision_model(
+                name=f"{model_name}_{self.experiment_name}",
+                model_name=model_name,
+                weights=self.config.get("weights", DEFAULT_WEIGHTS),
+                device=device,
+                objective=self.config.get("objective", DEFAULT_OBJECTIVE),
+                dataset_dict=self.dataset_dict,
+                batch_size=self.config.get("batch_size", DEFAULT_BATCH_SIZE),
+                num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
+                pin_memory=self.config.get("pin_memory", DEFAULT_PIN_MEMORY),
+            )
+        else:
+            model_name = self.config.get("model_name", DEFAULT_CLIP_MODEL_NAME)
+            self.model = create_clip_model(
+                name=f"{model_name}_{self.experiment_name}",
+                model_name=model_name,
+                device=device,
+                objective=self.config.get("objective", "CLIP"),
+                dataset_dict=self.dataset_dict,
+                batch_size=self.config.get("batch_size", DEFAULT_BATCH_SIZE),
+                num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
+                pin_memory=self.config.get("pin_memory", DEFAULT_PIN_MEMORY),
+            )
+
+        self.results["model_info"] = self.model.get_model_info()
+
+    def _extract_and_record_embeddings(
+        self,
+        result_key: str,
+        embeddings_key: str,
+        label: str,
+    ) -> torch.Tensor:
+        """Extract validation embeddings and store evaluation results.
+
+        Args:
+            result_key: Key in ``self.results`` for metadata and metrics.
+            embeddings_key: Key in ``self.results`` for the embeddings tensor.
+            label: Human-readable label for log output.
+
+        Returns:
+            Extracted embeddings tensor.
+
+        Raises:
+            FineTuningPipelineError: If the model has not been created.
+        """
+        if self.model is None:
+            raise FineTuningPipelineError(
+                "Model not created. Run create_model() first."
+            )
+
+        logging.info(f"Extracting {label} embeddings...")
+        embeddings: torch.Tensor = self.model.extract_val_embeddings()
+        evaluation = self.model.evaluate()
+
+        self.results[result_key] = {
+            "embeddings_shape": list(embeddings.shape),
+            "evaluation": evaluation,
+        }
+        self.results[embeddings_key] = embeddings
+
+        logging.info(f"{label.capitalize()} embeddings extracted: {embeddings.shape}")
+        if "accuracy" in evaluation:
+            logging.info(f"{label.capitalize()} accuracy: {evaluation['accuracy']:.4f}")
+        elif "recall@1" in evaluation:
+            logging.info(f"{label.capitalize()} Recall@1: {evaluation['recall@1']:.4f}")
+            logging.info(f"{label.capitalize()} Recall@5: {evaluation['recall@5']:.4f}")
+
+        return embeddings
+
+    def extract_baseline_embeddings(self) -> torch.Tensor:
+        """Extract and record embeddings before fine-tuning.
+
+        Returns:
+            Baseline embeddings tensor.
+        """
+        return self._extract_and_record_embeddings(
+            "baseline", "baseline_embeddings", "baseline"
+        )
+
+    def extract_finetuned_embeddings(self) -> torch.Tensor:
+        """Extract and record embeddings after fine-tuning.
+
+        Returns:
+            Fine-tuned embeddings tensor.
+        """
+        return self._extract_and_record_embeddings(
+            "finetuned", "finetuned_embeddings", "post fine-tuning"
+        )
+
+    def run_finetuning(self) -> dict[str, Any]:
+        """Run fine-tuning for the configured vision or CLIP model.
+
+        Returns:
+            Training history dictionary.
+
+        Raises:
+            FineTuningPipelineError: If model or dataset is missing or invalid.
+            ValueError: If a CLIP phase type is unsupported.
+        """
+        if self.model is None:
+            raise FineTuningPipelineError(
+                "Model not created. Run create_model() first."
+            )
+
+        if self.model_type == "vision":
+            return self._run_vision_finetuning()
+        return self._run_clip_finetuning()
+
+    def _run_vision_finetuning(self) -> dict[str, Any]:
+        """Execute fine-tuning for a vision model.
+
+        Returns:
+            Training history dictionary.
+
+        Raises:
+            FineTuningPipelineError: If dataset is missing or loss/objective mismatch.
+        """
+        if self.dataset_dict is None:
+            raise FineTuningPipelineError("Dataset not created.")
+
+        criterion_config = self.config.get("finetune_criterion", {})
+        if isinstance(criterion_config, str):
+            criterion_config = {"type": criterion_config}
+
+        loss_type = criterion_config.get("type", DEFAULT_FINETUNE_CRITERION)
+        if (
+            loss_type
+            in (
+                "triplet",
+                "contrastive",
+                "ntxent",
+                "multi_similarity",
+                "arcface",
+            )
+            and self.model.objective != "metric_learning"
+        ):
+            raise FineTuningPipelineError(
+                f"Loss '{loss_type}' requires objective='metric_learning', "
+                f"but the model has objective='{self.model.objective}'"
+            )
+
+        if loss_type in _METRIC_LEARNING_LOSSES:
+            num_views = len(self.config.get("views", ["front"]))
+            actual_embedding_dim = self.model.embedding_dim * num_views
+            num_training_classes = self.dataset_dict[
+                "dataset"
+            ].get_num_classes_for_training()
+            criterion = create_metric_learning_loss(
+                loss_type=loss_type,
+                num_classes=num_training_classes,
+                embedding_dim=actual_embedding_dim,
+                **criterion_config,
+            )
+            logging.info(
+                f"Criterion '{loss_type}' created using pytorch-metric-learning "
+                f"(classes: {num_training_classes})"
+            )
+        else:
+            if self.model.objective != "classification":
+                logging.warning(
+                    f"Using criterion '{loss_type}' with "
+                    f"objective='{self.model.objective}'. "
+                    "Consider using an appropriate metric-learning criterion instead."
+                )
+            criterion_cls = getattr(torch.nn, loss_type)
+            criterion = criterion_cls()
+            logging.info(f"Criterion '{loss_type}' created using torch.nn")
+
+        criterion.to(self.model.device)
+
+        optimizer_type = self.config.get(
+            "finetune_optimizer_type", DEFAULT_FINETUNE_OPTIMIZER_TYPE
+        )
+        base_lr = float(self.config.get("finetune_backbone_lr", DEFAULT_BACKBONE_LR))
+        head_lr = float(self.config.get("finetune_head_lr", DEFAULT_HEAD_LR))
+        weight_decay = float(
+            self.config.get("finetune_optimizer_weight_decay", DEFAULT_WEIGHT_DECAY)
+        )
+
+        backbone_decay, backbone_no_decay = _split_weight_decay_params(
+            self.model.model.named_parameters()
+        )
+        head_decay, head_no_decay = _split_weight_decay_params(
+            self.model.head_layer.named_parameters()
+        )
+
+        optimizer_cls = getattr(torch.optim, optimizer_type)
+        optimizer = optimizer_cls(
+            [
+                {
+                    "params": backbone_decay,
+                    "lr": base_lr,
+                    "weight_decay": weight_decay,
+                },
+                {"params": backbone_no_decay, "lr": base_lr, "weight_decay": 0.0},
+                {"params": head_decay, "lr": head_lr, "weight_decay": weight_decay},
+                {"params": head_no_decay, "lr": head_lr, "weight_decay": 0.0},
+            ]
+        )
+
+        scheduler: Any = None
+        if self.config.get("use_scheduler", DEFAULT_USE_SCHEDULER):
+            scheduler_type = self.config.get("scheduler_type", DEFAULT_SCHEDULER_TYPE)
+            num_epochs = self.config.get("finetune_epochs", DEFAULT_FINETUNE_EPOCHS)
+            warmup_epochs = self.config.get("warmup_epochs", DEFAULT_WARMUP_EPOCHS)
+
+            if scheduler_type == "cosine_warmup":
+                warmup_scheduler = LinearLR(
+                    optimizer,
+                    start_factor=0.1,
+                    end_factor=1.0,
+                    total_iters=warmup_epochs,
+                )
+                cosine_scheduler = CosineAnnealingLR(
+                    optimizer,
+                    T_max=max(1, num_epochs - warmup_epochs),
+                    eta_min=base_lr * 0.01,
+                )
+                scheduler = SequentialLR(
+                    optimizer,
+                    schedulers=[warmup_scheduler, cosine_scheduler],
+                    milestones=[warmup_epochs],
+                )
+                logging.info(
+                    f"Using cosine scheduler with warmup: {warmup_epochs} warmup "
+                    f"epochs, {num_epochs - warmup_epochs} cosine epochs"
+                )
+            elif scheduler_type == "reduce_on_plateau":
+                scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+                    optimizer,
+                    mode="min",
+                    factor=0.5,
+                    patience=3,
+                    min_lr=base_lr * 0.001,
+                )
+                logging.info("Using ReduceLROnPlateau scheduler")
+            else:
+                scheduler = CosineAnnealingLR(
+                    optimizer,
+                    T_max=num_epochs,
+                    eta_min=base_lr * 0.01,
+                )
+                logging.info("Using standard CosineAnnealingLR scheduler")
+
+        early_stopping = None
+        if self.config.get("use_early_stopping", DEFAULT_USE_EARLY_STOPPING):
+            early_stopping = {
+                "patience": self.config.get("patience", DEFAULT_PATIENCE),
+                "min_delta": 0.0001,
+                "restore_best_weights": True,
+            }
+
+        training_history: dict[str, Any] = self.model.finetune(
+            criterion=criterion,
+            optimizer=optimizer,
+            epochs=self.config.get("finetune_epochs", DEFAULT_FINETUNE_EPOCHS),
+            warmup_epochs=self.config.get("warmup_epochs", DEFAULT_WARMUP_EPOCHS),
+            scheduler=scheduler,
+            early_stopping=early_stopping,
+            use_amp=self.config.get("use_amp", DEFAULT_USE_AMP),
+            gradient_clip_value=self.config.get(
+                "gradient_clip_value", DEFAULT_GRADIENT_CLIP_VALUE
+            ),
+        )
+
+        self.results["finetuning"] = {
+            "training_history": training_history,
+            "final_train_loss": training_history["train_loss"][-1],
+            "final_val_loss": training_history["val_loss"][-1],
+            "final_val_accuracy": training_history["val_accuracy"][-1],
+            "best_val_accuracy": max(training_history["val_accuracy"]),
+            "total_epochs": len(training_history["train_loss"]),
+        }
+        return training_history
+
+    def _run_clip_finetuning(self) -> dict[str, Any]:
+        """Execute phased fine-tuning for a CLIP model.
+
+        Returns:
+            Dictionary mapping phase names to their training histories.
+
+        Raises:
+            ValueError: If a phase type is unsupported.
+        """
+        use_amp = self.config.get("use_amp", DEFAULT_USE_AMP)
+        clip_finetuning_phases = self.config.get(
+            "clip_finetuning_phases", CLIP_DEFAULT_FINETUNING_PHASES
+        )
+        optimizer_type = self.config.get(
+            "finetune_optimizer_type", DEFAULT_FINETUNE_OPTIMIZER_TYPE
+        )
+        weight_decay = float(
+            self.config.get("finetune_optimizer_weight_decay", DEFAULT_WEIGHT_DECAY)
+        )
+        optimizer_cls = getattr(torch.optim, optimizer_type)
+
+        training_history: dict[str, Any] = {}
+        for phase_name, phase_params in clip_finetuning_phases.items():
+            logging.info(f"Starting phase: {phase_name}")
+            phase_type = phase_params.get("type", "text")
+            phase_lr = float(phase_params.get("lr", 1e-5))
+            phase_num_vision_layers = int(phase_params.get("num_vision_layers", 1))
+            phase_num_text_layers = int(phase_params.get("num_text_layers", -1))
+
+            if phase_type == "text":
+                self.model.unfreeze_text_encoder(num_layers=phase_num_text_layers)
+            elif phase_type == "vision":
+                self.model.unfreeze_vision_final_layers(
+                    num_layers=phase_num_vision_layers
+                )
+            else:
+                raise ValueError(f"Phase type '{phase_type}' is not supported.")
+
+            params_with_decay, params_no_decay = _split_weight_decay_params(
+                self.model.model.named_parameters(),
+                no_decay_terms=("bias", "bn", "norm", "ln"),
+            )
+            optimizer = optimizer_cls(
+                [
+                    {
+                        "params": params_with_decay,
+                        "lr": phase_lr,
+                        "weight_decay": weight_decay,
+                    },
+                    {"params": params_no_decay, "lr": phase_lr, "weight_decay": 0.0},
+                ]
+            )
+
+            params_info = self.model.get_trainable_params_count()
+            logging.info(
+                f"Phase '{phase_type}': {params_info['trainable']:,} trainable "
+                f"parameters out of {params_info['total']:,} total"
+            )
+
+            training_history[phase_name] = self.model.finetune(
+                optimizer=optimizer,
+                epochs=int(phase_params.get("epochs", 5)),
+                warmup_steps=int(phase_params.get("warmup_steps", 200)),
+                early_stopping=phase_params.get("early_stopping"),
+                save_best=bool(phase_params.get("save_best", True)),
+                use_amp=use_amp,
+            )
+            logging.info(f"Phase {phase_name} complete")
+
+        self.results["finetuning"] = {"training_history": training_history}
+        return training_history
+
+    def save_results(self, save_dir: str | Path = "results") -> Path:
+        """Save experiment artifacts and compress them into a ZIP archive.
+
+        Args:
+            save_dir: Base output directory.
+
+        Returns:
+            Path to the created ZIP archive.
+        """
+        save_dir = Path(save_dir)
+        experiment_dir = save_dir / self.experiment_name
+        experiment_dir.mkdir(parents=True, exist_ok=True)
+        logging.info(f"Saving results to: {experiment_dir}")
+
+        safe_json_dump(self.config, experiment_dir / "config.json")
+        self.results["end_time"] = datetime.now().isoformat()
+
+        results_for_json = self.results.copy()
+        baseline_embeddings = results_for_json.pop("baseline_embeddings", None)
+        finetuned_embeddings = results_for_json.pop("finetuned_embeddings", None)
+        training_history = (
+            results_for_json["finetuning"].get("training_history")
+            if "finetuning" in results_for_json
+            else None
+        )
+
+        safe_json_dump(results_for_json, experiment_dir / "results.json")
+
+        if baseline_embeddings is not None:
+            torch.save(baseline_embeddings, experiment_dir / "baseline_embeddings.pt")
+        if finetuned_embeddings is not None:
+            torch.save(finetuned_embeddings, experiment_dir / "finetuned_embeddings.pt")
+        if training_history is not None:
+            torch.save(training_history, experiment_dir / "training_history.pt")
+        if self.model is not None:
+            self.model.save_model(experiment_dir / "model.pth")
+
+        if "dataset_stats" in self.results:
+            stats_flat: dict[str, Any] = {}
+            for key, value in self.results["dataset_stats"].items():
+                if isinstance(value, dict):
+                    for subkey, subvalue in value.items():
+                        if isinstance(subvalue, dict):
+                            for subsubkey, subsubvalue in subvalue.items():
+                                stats_flat[f"{key}_{subkey}_{subsubkey}"] = subsubvalue
+                        else:
+                            stats_flat[f"{key}_{subkey}"] = subvalue
+                else:
+                    stats_flat[key] = value
+            pd.DataFrame([stats_flat]).to_csv(
+                experiment_dir / "dataset_stats.csv", index=False
+            )
+
+        zip_path = archive_directory_to_zip(
+            experiment_dir,
+            save_dir / f"{self.experiment_name}.zip",
+            cleanup=True,
+        )
+        logging.info(f"Results saved to ZIP: {zip_path}")
+        return zip_path
+
+    def run_full_pipeline(self) -> dict[str, Any]:
+        """Execute the full fine-tuning pipeline end to end.
+
+        Returns:
+            Dictionary containing all results and summary metrics.
+
+        Raises:
+            FineTuningPipelineError: If any stage fails.
+        """
+        logging.info(f"Starting full pipeline: {self.experiment_name}")
+        try:
+            self.create_dataset()
+            self.create_model()
+            self.extract_baseline_embeddings()
+            self.run_finetuning()
+            self.extract_finetuned_embeddings()
+
+            baseline_eval = self.results["baseline"]["evaluation"]
+            finetuned_eval = self.results["finetuned"]["evaluation"]
+
+            if "accuracy" in baseline_eval:
+                baseline_metric = baseline_eval["accuracy"]
+                finetuned_metric = finetuned_eval["accuracy"]
+                metric_name = "accuracy"
+            elif "recall@1" in baseline_eval:
+                baseline_metric = baseline_eval["recall@1"]
+                finetuned_metric = finetuned_eval["recall@1"]
+                metric_name = "recall@1"
+            else:
+                raise FineTuningPipelineError(
+                    "No valid metric found in evaluation results"
+                )
+
+            improvement = finetuned_metric - baseline_metric
+            improvement_percentage = (
+                (improvement / baseline_metric) * 100.0 if baseline_metric > 0 else 0.0
+            )
+
+            self.results["summary"] = {
+                "metric_name": metric_name,
+                f"baseline_{metric_name}": baseline_metric,
+                f"finetuned_{metric_name}": finetuned_metric,
+                f"{metric_name}_improvement": improvement,
+                "improvement_percentage": improvement_percentage,
+                "objective": self.model.objective,
+            }
+
+            if "recall@5" in baseline_eval:
+                self.results["summary"]["baseline_recall@5"] = baseline_eval["recall@5"]
+                self.results["summary"]["finetuned_recall@5"] = finetuned_eval[
+                    "recall@5"
+                ]
+                self.results["summary"]["recall@5_improvement"] = (
+                    finetuned_eval["recall@5"] - baseline_eval["recall@5"]
+                )
+
+            logging.info(
+                f"{metric_name} improvement: {improvement:.4f} "
+                f"({improvement_percentage:.2f}%)"
+            )
+
+            zip_path = self.save_results()
+            self.results["saved_to"] = str(zip_path)
+            return self.results
+
+        except Exception as exc:
+            logging.error(f"Error in pipeline: {exc}")
+            self.results["error"] = str(exc)
+            raise FineTuningPipelineError(f"Error running pipeline: {exc}") from exc
+
+    def __str__(self) -> str:
+        """Return a readable string representation of the pipeline.
+
+        Returns:
+            Formatted summary string.
+        """
+        return f"FineTuningPipeline(experiment={self.experiment_name})"
+
+    def __repr__(self) -> str:
+        """Return a detailed string representation for debugging.
+
+        Returns:
+            Formatted representation string.
+        """
+        return (
+            f"FineTuningPipeline("
+            f"experiment={self.experiment_name}, "
+            f"dataset={'yes' if self.dataset_dict else 'no'}, "
+            f"model={'yes' if self.model else 'no'})"
+        )
+
+
+def create_finetuning_pipeline(
+    config: dict[str, Any],
+    df: pd.DataFrame,
+    experiment_name: str | None = None,
+    model_type: str = "vision",
+) -> FineTuningPipeline:
+    """Create a ``FineTuningPipeline`` with the given configuration.
+
+    Args:
+        config: Pipeline configuration dictionary.
+        df: DataFrame with dataset records.
+        experiment_name: Optional experiment name.
+        model_type: Model type (``'vision'`` or ``'clip'``).
+
+    Returns:
+        Configured ``FineTuningPipeline`` instance.
+    """
+    return FineTuningPipeline(config, df, experiment_name, model_type)

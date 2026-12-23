@@ -1,62 +1,63 @@
-﻿# ==========================================
-# VIT-B/32 CLASSIFICATION CONFIGURATION
-# ==========================================
+﻿# ViT-B/32 classification configuration
 
-# ===== DATASET =====
-views: ['front', 'rear']                         # Options: ['front'], ['rear'], ['front', 'rear']
-class_granularity: 'model+year'                  # Options: 'model', 'model+year', 'make'
-min_images: 8                                    # Minimum images per class
-train_ratio: 0.70                                # Proportion of data for training
-val_ratio: 0.15                                  # Proportion of data for validation
-test_ratio: 0.15                                 # Proportion of data for testing
-seed: 3                                          # Random seed for reproducibility
-image_size: [224, 224]                           # Target image resolution [H, W]
-grayscale: true                                  # Grayscale conversion (true/false)
-use_bbox: true                                   # Crop using bounding boxes (true/false)
-augment: true                                    # Apply data augmentation (true/false)
-include_oneshot_in_test: true                    # Include zero-shot/few-shot classes in test (true/false)
-oneshot_ratio: 1.0                               # Ratio of one-shot classes to include
+# Dataset
+views: ["front", "rear"]                # Options: "front", "rear"
+class_granularity: "model+year"         # Options: "model", "model+year"
+min_images: 8                           # Minimum images per class
+train_ratio: 0.7                        # Proportion of data for training
+val_ratio: 0.15                         # Proportion of data for validation
+test_ratio: 0.15                        # Proportion of data for testing
+seed: 3                                 # Random seed for reproducibility
+image_size: [224, 224]                  # Target image resolution [H, W]
+grayscale: true                         # Grayscale conversion (true/false)
+use_bbox: true                          # Crop using bounding boxes (true/false)
+augment: true                           # Apply data augmentation (true/false)
+include_oneshot_in_test: true           # Include one-shot classes in test
+oneshot_ratio: 1.0                      # Ratio of one-shot classes to include
 
-# ===== MODEL =====
-model_type: 'vision'                             # Options: 'vision', 'multimodal'
-model_name: 'vit_b_32'                           # Specific model architecture name
-weights: 'IMAGENET1K_V1'                         # Pre-trained weights to load
-objective: 'classification'                      # Options: 'classification', 'metric_learning', 'CLIP'
+# Model
+model_type: "vision"                    # Options: "vision", "textual", "multimodal"
+# Supported families: resnet*, densenet*, efficientnet*, vit*, swin*
+model_name: "vit_b_32"
+weights: "IMAGENET1K_V1"                # Pre-trained torchvision weights to load
+objective: "classification"             # Options: "classification", "metric_learning", "CLIP"
 
-# ===== TRAINING PIPELINE =====
-sampling_strategy: 'standard'                    # Options: 'standard', 'pk'
-batch_size: 128                                  # Batch size for DataLoader
-num_workers: 2                                   # Number of parallel workers
-pin_memory: true                                 # Pin memory for faster GPU transfer
-device: 'cuda'                                   # Options: 'cuda', 'cpu'
+# Training pipeline
+sampling_strategy: "standard"           # Options: "standard", "pk"
+batch_size: 128                         # Batch size for DataLoader
+num_workers: 2                          # Number of parallel workers
+pin_memory: true                        # Pin memory for faster GPU transfer
+device: "cuda"                          # Options: "cuda", "cpu"
 
-# ===== FINE-TUNING ALGORITHM =====
-finetune_epochs: 120                             # Maximum epochs for fine-tuning
-finetune_criterion: 'CrossEntropyLoss'           # Loss function
-finetune_optimizer_type: 'AdamW'                 # Options: 'Adam', 'AdamW', 'SGD'
-finetune_backbone_lr: 1.0e-6                     # Learning rate for the feature extractor
-finetune_head_lr: 1.0e-4                         # Learning rate for the classification head
-finetune_optimizer_weight_decay: 5.0e-2          # L2 regularization factor
+# Fine-tuning algorithm
+finetune_epochs: 120                    # Maximum epochs for fine-tuning
+finetune_criterion: "CrossEntropyLoss"  # Any torch.nn loss class name
+finetune_optimizer_type: "AdamW"        # Any torch.optim class (e.g., "Adam", "AdamW", "SGD")
+finetune_backbone_lr: 1.0e-6            # Learning rate for the feature extractor
+finetune_head_lr: 1.0e-4                # Learning rate for the classification head
+finetune_optimizer_weight_decay: 5.0e-2  # L2 regularization factor
 
-# Learning Rate Scheduler
-use_scheduler: true                              # Enable LR scheduler (true/false)
-scheduler_type: 'cosine_warmup'                  # Options: 'cosine_warmup', 'step', 'plateau'
-warmup_epochs: 30                                # Epochs for LR warmup
+# Learning rate scheduler
+use_scheduler: true                     # Enable LR scheduler (true/false)
+# Options: "cosine_warmup", "reduce_on_plateau" (else CosineAnnealingLR)
+scheduler_type: "cosine_warmup"
+warmup_epochs: 30                       # Epochs for LR warmup
 
-# Early Stopping
-use_early_stopping: true                         # Enable early stopping (true/false)
-patience: 25                                     # Epochs to wait without improvement
+# Early stopping
+use_early_stopping: true                # Enable early stopping (true/false)
+patience: 25                            # Epochs to wait without improvement
 
-# Optimization Enhancements
-gradient_clip_value: 0.5                         # Max norm for gradient clipping
-use_amp: true                                    # Automatic Mixed Precision (true/false)
+# Optimization enhancements
+gradient_clip_value: 0.5                # Max norm for gradient clipping
+use_amp: true                           # Automatic Mixed Precision (true/false)
 
-# ===== EMBEDDINGS ANALYSIS =====
-reducer_trials: 50                               # Hyperparameter search trials for dimensionality reduction
-reducer_methods: ['pca', 'umap', 'tsne']         # Algorithms for dimensionality reduction
-clustering_trials: 200                           # Hyperparameter search trials for clustering
-clustering_methods: ['dbscan', 'hdbscan', 'optics', 'agglomerative'] # Algorithms for clustering
-n_jobs: -1                                       # CPU cores to use (-1 for all available)
-use_incremental: true                            # Use incremental computation for large datasets (true/false)
-generate_visualizations: true                    # Plot 2D/3D projections and clusters (true/false)
-save_all_clusters: false                         # Save all predicted cluster outputs (true/false)
+# Embeddings analysis
+reducer_trials: 50                      # Hyperparameter search trials
+reducer_methods: ["pca", "umap", "tsne"]  # Options: "pca", "umap", "tsne"
+clustering_trials: 200                  # Hyperparameter search trials
+# Options: "dbscan", "hdbscan", "optics", "agglomerative"
+clustering_methods: ["dbscan", "hdbscan", "optics", "agglomerative"]
+n_jobs: -1                              # Number of parallel jobs (-1 for all cores)
+use_incremental: true                   # Compute metrics in mini-batches to save memory
+generate_visualizations: true           # Generate 2D/3D projection plots
+save_all_clusters: false                # Save raw cluster outputs for each trial

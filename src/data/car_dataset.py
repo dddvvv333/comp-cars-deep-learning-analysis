@@ -1,0 +1,981 @@
+"""Custom multi-view vehicle dataset with percentage-based train/val/test splits.
+
+Handles long-tail class distributions by separating regular classes from
+one-shot classes, builds textual descriptions for multimodal models, and wraps
+``pytorch_metric_learning.samplers.MPerClassSampler``.
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import random
+import warnings
+from collections.abc import Iterator
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import torch
+from PIL import Image
+from pytorch_metric_learning.samplers import MPerClassSampler
+from sklearn.preprocessing import LabelEncoder
+from torch.utils.data import DataLoader, Dataset, default_collate
+
+from src.config.transform_config import create_standard_transform
+from src.defaults import (
+    CLASS_GRANULARITY_OPTIONS,
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_CLASS_GRANULARITY,
+    DEFAULT_DESCRIPTION_INCLUDE,
+    DEFAULT_K,
+    DEFAULT_MIN_IMAGES,
+    DEFAULT_MODEL_TYPE,
+    DEFAULT_NUM_WORKERS,
+    DEFAULT_ONESHOT,
+    DEFAULT_ONESHOT_RATIO,
+    DEFAULT_P,
+    DEFAULT_SEED,
+    DEFAULT_TEST_RATIO,
+    DEFAULT_TRAIN_RATIO,
+    DEFAULT_TRANSFORM,
+    DEFAULT_VAL_RATIO,
+    DEFAULT_VIEWS,
+    DESCRIPTION_OPTIONS,
+    ERROR_INVALID_DESCRIPTION,
+    ERROR_INVALID_MODEL_TYPE,
+    MODEL_TYPES,
+)
+
+__all__ = [
+    "CarDataset",
+    "CarDatasetError",
+    "MPerClassSamplerWrapper",
+    "create_car_dataset",
+    "robust_collate_fn",
+]
+
+warnings.filterwarnings("ignore")
+logging.getLogger(__name__).addHandler(logging.NullHandler())
+
+
+class CarDatasetError(Exception):
+    """Domain-specific exception for vehicle dataset errors."""
+
+
+class CarDataset(Dataset[dict[str, Any] | None]):
+    """Custom multi-view vehicle dataset with percentage-based train/val/test splits.
+
+    Attributes:
+        df: DataFrame holding the dataset records.
+        views: List of viewpoints to include.
+        num_views: Number of configured views.
+        class_granularity: ``'model'`` or ``'model+year'``.
+        min_images: Minimum images required per class for regular splits.
+        train_ratio: Fraction of data allocated to train.
+        val_ratio: Fraction of data allocated to validation.
+        test_ratio: Fraction of data allocated to test.
+        seed: Random seed for reproducibility.
+        transform: Torchvision transform applied to images.
+        model_type: Output modality (``'vision'``, ``'textual'``, ``'multimodal'``).
+        description_include: Text detail level for training descriptions.
+        include_oneshot_in_test: Whether to add one-shot classes to the test set.
+        oneshot_ratio: Fraction of one-shot samples included in the test set.
+        regular_classes: Classes with enough images for regular splits.
+        oneshot_classes: Classes with fewer than ``min_images`` images.
+        label_encoder: Label encoder fitted on regular training classes only.
+        label_encoder_full: Label encoder fitted on all classes.
+        train_samples: Training samples.
+        val_samples: Validation samples.
+        test_samples: Test samples.
+        oneshot_samples: One-shot samples.
+        current_split: Active split (``'train'``, ``'val'``, ``'test'``, or ``None``).
+    """
+
+    def __init__(
+        self,
+        df: pd.DataFrame,
+        views: list[str] | None = None,
+        class_granularity: str = DEFAULT_CLASS_GRANULARITY,
+        min_images: int = DEFAULT_MIN_IMAGES,
+        train_ratio: float = DEFAULT_TRAIN_RATIO,
+        val_ratio: float = DEFAULT_VAL_RATIO,
+        test_ratio: float = DEFAULT_TEST_RATIO,
+        seed: int = DEFAULT_SEED,
+        transform: Any = DEFAULT_TRANSFORM,
+        model_type: str = DEFAULT_MODEL_TYPE,
+        description_include: str = DEFAULT_DESCRIPTION_INCLUDE,
+        include_oneshot_in_test: bool = DEFAULT_ONESHOT,
+        oneshot_ratio: float | None = DEFAULT_ONESHOT_RATIO,
+    ) -> None:
+        """Initialize the vehicle dataset with percentage-based splits.
+
+        Args:
+            df: DataFrame with vehicle metadata and image paths.
+            views: Viewpoints to include; defaults to ``DEFAULT_VIEWS``.
+            class_granularity: ``'model'`` or ``'model+year'``.
+            min_images: Minimum images per class for train/val/test splits.
+            train_ratio: Fraction allocated to train.
+            val_ratio: Fraction allocated to validation.
+            test_ratio: Fraction allocated to test.
+            seed: Random seed for reproducibility.
+            transform: Torchvision transform applied to images.
+            model_type: Output modality.
+            description_include: Text detail level for training descriptions.
+            include_oneshot_in_test: Whether to add one-shot samples to test.
+            oneshot_ratio: Fraction of one-shot samples to include in test.
+
+        Raises:
+            CarDatasetError: On configuration or data errors.
+            ValueError: If any parameter value is invalid.
+        """
+        self._validate_parameters(
+            df,
+            views,
+            class_granularity,
+            min_images,
+            train_ratio,
+            val_ratio,
+            test_ratio,
+            model_type,
+            description_include,
+        )
+
+        self.df = df.copy()
+        self.views = list(views) if views is not None else DEFAULT_VIEWS.copy()
+        self.num_views = len(self.views)
+        self.seed = seed
+        self.class_granularity = class_granularity
+        self.min_images = min_images
+        self.train_ratio = train_ratio
+        self.val_ratio = val_ratio
+        self.test_ratio = test_ratio
+        self.transform = transform
+        self.model_type = model_type
+        self.description_include = description_include
+        self.include_oneshot_in_test = include_oneshot_in_test
+        self.oneshot_ratio = oneshot_ratio if oneshot_ratio is not None else 1.0
+        self.current_split: str | None = None
+
+        total_ratio = train_ratio + val_ratio + test_ratio
+        if not np.isclose(total_ratio, 1.0, atol=1e-6):
+            raise ValueError(f"Ratios must sum to 1.0, got: {total_ratio}")
+
+        random.seed(self.seed)
+        np.random.seed(self.seed)
+
+        logging.info(f"Initializing CarDataset with {len(self.df)} records")
+        logging.info(f"Class granularity: {self.class_granularity}")
+        logging.info(f"Configured views: {self.views}")
+        logging.info(f"Minimum images per class: {self.min_images}")
+        logging.info(
+            f"Splits: train={train_ratio:.1%}, val={val_ratio:.1%}, "
+            f"test={test_ratio:.1%}"
+        )
+        logging.info(
+            f"One-shot in test: {'yes' if self.include_oneshot_in_test else 'no'}"
+        )
+
+        self._identify_classes()
+        self.label_encoder = self._initialize_label_encoder()
+        self.df = self._filter_dataframe()
+        self._create_data_splits()
+
+        logging.info(
+            f"Samples - Train: {len(self.train_samples)}, "
+            f"Val: {len(self.val_samples)}, Test: {len(self.test_samples)}"
+        )
+        logging.info(
+            f"One-shot classes: {len(self.oneshot_classes)} "
+            f"({len(self.oneshot_samples)} samples)"
+        )
+
+    def _validate_parameters(
+        self,
+        df: pd.DataFrame,
+        views: list[str] | None,
+        class_granularity: str,
+        min_images: int,
+        train_ratio: float,
+        val_ratio: float,
+        test_ratio: float,
+        model_type: str,
+        description_include: str,
+    ) -> None:
+        """Validate all constructor parameters.
+
+        Args:
+            df: Input DataFrame.
+            views: Requested viewpoints.
+            class_granularity: Granularity option.
+            min_images: Minimum images per regular class.
+            train_ratio: Training split ratio.
+            val_ratio: Validation split ratio.
+            test_ratio: Test split ratio.
+            model_type: Output modality.
+            description_include: Text description detail level.
+
+        Raises:
+            CarDatasetError: On DataFrame or view errors.
+            ValueError: If any parameter value is invalid.
+        """
+        required_columns = {"model", "released_year", "viewpoint", "image_path", "make"}
+        if not required_columns.issubset(df.columns):
+            missing = required_columns - set(df.columns)
+            raise CarDatasetError(f"Missing columns in DataFrame: {missing}")
+
+        if df.empty:
+            raise CarDatasetError("DataFrame must not be empty")
+
+        if class_granularity not in CLASS_GRANULARITY_OPTIONS:
+            raise ValueError(
+                f"class_granularity must be one of {CLASS_GRANULARITY_OPTIONS}"
+            )
+
+        if min_images < 2:
+            raise ValueError("min_images must be >= 2")
+
+        if not (0 < train_ratio < 1):
+            raise ValueError("train_ratio must be between 0 and 1")
+        if not (0 < val_ratio < 1):
+            raise ValueError("val_ratio must be between 0 and 1")
+        if not (0 < test_ratio < 1):
+            raise ValueError("test_ratio must be between 0 and 1")
+
+        if model_type not in MODEL_TYPES:
+            raise ValueError(ERROR_INVALID_MODEL_TYPE.format(MODEL_TYPES))
+
+        if description_include not in DESCRIPTION_OPTIONS:
+            raise ValueError(ERROR_INVALID_DESCRIPTION.format(DESCRIPTION_OPTIONS))
+
+        if views is not None:
+            if not views or not isinstance(views, list):
+                raise ValueError("views must be a non-empty list")
+            available_views = set(df["viewpoint"].unique())
+            invalid_views = set(views) - available_views
+            if invalid_views:
+                raise CarDatasetError(
+                    f"Views not present in dataset: {invalid_views}. "
+                    f"Available: {available_views}"
+                )
+
+    def _format_class_key(self, class_key: tuple[str, Any] | str) -> str:
+        """Format a class key into its string label representation.
+
+        Args:
+            class_key: Either a ``(model, year)`` tuple or a model name string.
+
+        Returns:
+            Formatted class label string.
+        """
+        if self.class_granularity == "model+year" and isinstance(class_key, tuple):
+            model, year = class_key
+            return f"{model}_{year}"
+        return str(class_key)
+
+    def _identify_classes(self) -> None:
+        """Partition classes into regular and one-shot groups.
+
+        Raises:
+            CarDatasetError: If no valid views or regular classes are found.
+        """
+        logging.info(
+            f"Identifying classes with granularity '{self.class_granularity}'..."
+        )
+
+        group_cols = (
+            ["model", "released_year"]
+            if self.class_granularity == "model+year"
+            else ["model"]
+        )
+        group_cols_with_view = [*group_cols, "viewpoint"]
+
+        counts = self.df.groupby(group_cols_with_view).size().unstack(fill_value=0)
+        available_views = [v for v in self.views if v in counts.columns]
+
+        if not available_views:
+            raise CarDatasetError(
+                f"None of the specified views exist in the dataset: {self.views}"
+            )
+
+        valid_classes = [
+            class_key
+            for class_key in counts.index
+            if all(counts.loc[class_key, available_views] >= 1)
+        ]
+
+        logging.info(f"Classes with >= 1 image in all views: {len(valid_classes)}")
+
+        self.regular_classes: list[Any] = []
+        self.oneshot_classes: list[Any] = []
+
+        for class_key in valid_classes:
+            if all(counts.loc[class_key, available_views] >= self.min_images):
+                self.regular_classes.append(class_key)
+            else:
+                self.oneshot_classes.append(class_key)
+
+        logging.info(
+            f"Regular classes (>= {self.min_images} imgs): {len(self.regular_classes)}"
+        )
+        logging.info(
+            f"One-shot classes (< {self.min_images} imgs): {len(self.oneshot_classes)}"
+        )
+
+        if not self.regular_classes:
+            raise CarDatasetError(
+                f"No classes with at least {self.min_images} images in all views. "
+                "Consider lowering min_images or adding more data."
+            )
+
+    def _initialize_label_encoder(self) -> LabelEncoder:
+        """Initialize full and training-only label encoders.
+
+        Returns:
+            Label encoder fitted on regular training classes only.
+        """
+        all_classes = self.regular_classes + self.oneshot_classes
+
+        label_encoder_full = LabelEncoder()
+        label_encoder_full.fit([self._format_class_key(k) for k in all_classes])
+
+        label_encoder_training = LabelEncoder()
+        label_encoder_training.fit(
+            [self._format_class_key(k) for k in self.regular_classes]
+        )
+
+        logging.info(
+            f"Full LabelEncoder: {len(all_classes)} classes total "
+            f"({len(self.regular_classes)} regular + "
+            f"{len(self.oneshot_classes)} one-shot)"
+        )
+        logging.info(
+            f"Training LabelEncoder: {len(self.regular_classes)} regular classes"
+        )
+
+        self.label_encoder_full = label_encoder_full
+        return label_encoder_training
+
+    def _filter_dataframe(self) -> pd.DataFrame:
+        """Filter the DataFrame to retain only valid classes and views.
+
+        Returns:
+            Filtered DataFrame.
+        """
+        initial_size = len(self.df)
+        all_valid_classes = set(self.regular_classes + self.oneshot_classes)
+
+        df_filtered = self.df.copy()
+        if self.class_granularity == "model+year":
+            df_filtered["class_key"] = list(
+                zip(
+                    df_filtered["model"],
+                    df_filtered["released_year"],
+                    strict=True,
+                )
+            )
+        else:
+            df_filtered["class_key"] = df_filtered["model"]
+
+        filtered_df = df_filtered[
+            (df_filtered["class_key"].isin(all_valid_classes))
+            & (df_filtered["viewpoint"].isin(self.views))
+        ].drop("class_key", axis=1)
+
+        logging.info(
+            f"DataFrame filtered: {initial_size} -> {len(filtered_df)} records"
+        )
+        return filtered_df
+
+    def _create_text_descriptor(self, image_paths: str | list[str]) -> str:
+        """Build a textual description for one or more image paths.
+
+        Args:
+            image_paths: Image path or list of image paths to describe.
+
+        Returns:
+            Text description of the vehicle.
+
+        Raises:
+            CarDatasetError: If an image path is not found in the DataFrame.
+            ValueError: If ``current_split`` is invalid.
+        """
+        if isinstance(image_paths, str):
+            image_paths = [image_paths]
+
+        try:
+            rows = []
+            for path in image_paths:
+                matching_rows = self.df[self.df["image_path"] == path]
+                if matching_rows.empty:
+                    raise CarDatasetError(f"Image not found in dataset: {path}")
+                rows.append(matching_rows.iloc[0])
+        except Exception as exc:
+            raise CarDatasetError(f"Error retrieving image information: {exc}") from exc
+
+        make = str(rows[0]["make"]).strip()
+        type_str = str(rows[0].get("type", "")).strip()
+        model = str(rows[0]["model"]).strip()
+        year = str(rows[0]["released_year"]).strip()
+        viewpoints = [str(row["viewpoint"]) for row in rows]
+
+        if len(viewpoints) == 1:
+            view_prefix = f"The {viewpoints[0]} view image of a"
+        else:
+            viewpoint_text = " and ".join(viewpoints)
+            view_prefix = f"The {viewpoint_text} view images of a"
+
+        type_suffix = f" type {type_str}" if type_str else ""
+
+        if self.current_split in ("val", "test", "oneshot"):
+            return f"{view_prefix} {make} vehicle{type_suffix}."
+
+        if self.current_split == "train":
+            if self.description_include == "full":
+                return f"{view_prefix} {make} {model} vehicle from {year}{type_suffix}."
+            if self.description_include == "model":
+                return f"{view_prefix} {make} {model} vehicle{type_suffix}."
+            if self.description_include == "make":
+                return f"{view_prefix} {make} vehicle{type_suffix}."
+            return f"{view_prefix} vehicle{type_suffix}."
+
+        raise ValueError(f"Invalid split: {self.current_split}")
+
+    def _create_data_splits(self) -> None:
+        """Create train, validation, and test splits by percentage."""
+        logging.info("Creating percentage-based splits...")
+
+        all_samples: list[tuple[Any, list[str]]] = []
+        for class_key in self.regular_classes:
+            all_samples.extend(self._create_samples_for_class(class_key))
+
+        random.shuffle(all_samples)
+
+        n_total = len(all_samples)
+        n_train = int(n_total * self.train_ratio)
+        n_val = int(n_total * self.val_ratio)
+
+        self.train_samples = all_samples[:n_train]
+        self.val_samples = all_samples[n_train : n_train + n_val]
+        self.test_samples = all_samples[n_train + n_val :]
+
+        self.oneshot_samples: list[tuple[Any, list[str]]] = []
+        for class_key in self.oneshot_classes:
+            self.oneshot_samples.extend(self._create_samples_for_class(class_key))
+
+        if self.include_oneshot_in_test and self.oneshot_samples:
+            n_oneshot = int(len(self.oneshot_samples) * self.oneshot_ratio)
+            selected_oneshot = random.sample(self.oneshot_samples, n_oneshot)
+            self.test_samples.extend(selected_oneshot)
+            logging.info(f"Added {n_oneshot} one-shot samples to test set")
+
+    def _create_samples_for_class(
+        self,
+        class_key: tuple[str, Any] | str,
+    ) -> list[tuple[Any, list[str]]]:
+        """Build multi-view sample tuples for a single class.
+
+        Args:
+            class_key: Class identifier tuple or string.
+
+        Returns:
+            List of ``(class_key, image_paths)`` sample tuples.
+        """
+        if self.class_granularity == "model+year" and isinstance(class_key, tuple):
+            model, year = class_key
+            class_data = self.df[
+                (self.df["model"] == model)
+                & (self.df["released_year"] == year)
+                & (self.df["viewpoint"].isin(self.views))
+            ]
+        else:
+            class_data = self.df[
+                (self.df["model"] == class_key)
+                & (self.df["viewpoint"].isin(self.views))
+            ]
+
+        grouped = class_data.groupby("viewpoint")
+        view_images: dict[str, list[str]] = {}
+        for view in self.views:
+            if view in grouped.groups:
+                paths = list(grouped.get_group(view)["image_path"])
+                random.shuffle(paths)
+                view_images[view] = paths
+            else:
+                view_images[view] = []
+
+        min_images = min(
+            (len(view_images[v]) for v in self.views if view_images[v]),
+            default=0,
+        )
+        if min_images == 0:
+            return []
+
+        return [
+            (
+                class_key,
+                [view_images[v][i] for v in self.views if i < len(view_images[v])],
+            )
+            for i in range(min_images)
+            if len([v for v in self.views if i < len(view_images[v])])
+            == len(self.views)
+        ]
+
+    def set_split(self, split: str) -> None:
+        """Activate a dataset split.
+
+        Args:
+            split: One of ``'train'``, ``'val'``, or ``'test'``.
+
+        Raises:
+            ValueError: If ``split`` is not valid.
+        """
+        if split not in ("train", "val", "test"):
+            raise ValueError(f"split must be 'train', 'val' or 'test', got: '{split}'")
+        self.current_split = split
+        logging.debug(f"Dataset switched to '{split}' split")
+
+    def get_num_classes_for_training(self) -> int:
+        """Return the number of regular classes used during training.
+
+        Returns:
+            Number of regular classes.
+        """
+        return len(self.regular_classes)
+
+    def get_total_num_classes(self) -> int:
+        """Return the total number of classes including one-shot classes.
+
+        Returns:
+            Total number of classes.
+        """
+        return len(self.regular_classes) + len(self.oneshot_classes)
+
+    def get_label_encoder_for_evaluation(self) -> LabelEncoder:
+        """Return the label encoder fitted on all classes.
+
+        Returns:
+            Full ``LabelEncoder`` for evaluation and clustering.
+        """
+        return self.label_encoder_full
+
+    def get_current_samples(self) -> list[tuple[Any, list[str]]]:
+        """Return the samples for the currently active split.
+
+        Returns:
+            List of samples for the active split.
+
+        Raises:
+            ValueError: If no valid split is active.
+        """
+        if self.current_split == "train":
+            return self.train_samples
+        if self.current_split == "val":
+            return self.val_samples
+        if self.current_split == "test":
+            return self.test_samples
+        raise ValueError(f"Invalid split: '{self.current_split}'")
+
+    def __len__(self) -> int:
+        """Return the number of samples in the active split.
+
+        Returns:
+            Sample count for the active split.
+        """
+        return len(self.get_current_samples())
+
+    def __getitem__(self, idx: int) -> dict[str, Any] | None:
+        """Return a processed sample from the active split.
+
+        Args:
+            idx: Sample index.
+
+        Returns:
+            Sample dictionary, or ``None`` if loading failed.
+        """
+        try:
+            return self._load_sample(idx)
+        except Exception as exc:
+            logging.error(f"Error loading sample {idx}: {exc}")
+            return None
+
+    def _load_sample(self, idx: int) -> dict[str, Any]:
+        """Load and process a single sample from the active split.
+
+        Args:
+            idx: Sample index.
+
+        Returns:
+            Processed sample dictionary.
+
+        Raises:
+            ValueError: If a one-shot class is encountered outside the test split.
+        """
+        samples = self.get_current_samples()
+        class_key, image_paths = samples[idx]
+        label_str = self._format_class_key(class_key)
+
+        if class_key in self.regular_classes:
+            label = self.label_encoder.transform([label_str])[0]
+        elif self.current_split == "test" and self.include_oneshot_in_test:
+            label = self.label_encoder_full.transform([label_str])[0]
+        else:
+            raise ValueError(
+                f"One-shot class {class_key} encountered outside the test split"
+            )
+
+        images: list[Any] = []
+        for img_path in image_paths:
+            try:
+                with Image.open(img_path) as img:
+                    if img.mode != "RGB":
+                        img = img.convert("RGB")
+                    if self.transform:
+                        img = self.transform(img)
+                    images.append(img)
+            except Exception as exc:
+                logging.error(f"Error loading image {img_path}: {exc}")
+                raise
+
+        images_tensor = images[0] if len(images) == 1 else torch.stack(images)
+
+        sample: dict[str, Any] = {
+            "images": images_tensor,
+            "labels": torch.tensor(label, dtype=torch.long),
+            "class_key": class_key,
+            "image_paths": image_paths,
+        }
+
+        if self.model_type in ("textual", "multimodal"):
+            sample["text_description"] = self._create_text_descriptor(image_paths)
+
+        return sample
+
+    def get_dataset_statistics(self) -> dict[str, Any]:
+        """Return a statistical summary of the dataset.
+
+        Returns:
+            Dictionary containing class counts, split sizes, and settings.
+        """
+        oneshot_count = len(self.oneshot_samples) if self.include_oneshot_in_test else 0
+        test_classes = (
+            "regular + oneshot" if self.include_oneshot_in_test else "regular only"
+        )
+        return {
+            "total_samples": (
+                len(self.train_samples) + len(self.val_samples) + len(self.test_samples)
+            ),
+            "num_training_classes": len(self.regular_classes),
+            "num_total_classes": len(self.regular_classes) + len(self.oneshot_classes),
+            "num_regular_classes": len(self.regular_classes),
+            "num_oneshot_classes": len(self.oneshot_classes),
+            "num_views": self.num_views,
+            "views": self.views,
+            "class_granularity": self.class_granularity,
+            "min_images": self.min_images,
+            "seed": self.seed,
+            "description_strategy": {
+                "train": f"detailed ({self.description_include})",
+                "val": "partial (make + type)",
+                "test": "partial (make + type)",
+            },
+            "splits": {
+                "train": {
+                    "samples": len(self.train_samples),
+                    "ratio": self.train_ratio,
+                    "classes": "regular only",
+                },
+                "val": {
+                    "samples": len(self.val_samples),
+                    "ratio": self.val_ratio,
+                    "classes": "regular only",
+                },
+                "test": {
+                    "samples": len(self.test_samples),
+                    "ratio": self.test_ratio,
+                    "includes_oneshot": self.include_oneshot_in_test,
+                    "oneshot_samples": oneshot_count,
+                    "classes": test_classes,
+                },
+            },
+        }
+
+    def __str__(self) -> str:
+        """Return a human-readable summary of the dataset.
+
+        Returns:
+            Multi-line summary string.
+        """
+        stats = self.get_dataset_statistics()
+        lines = [
+            "=" * 70,
+            "CarDataset Summary",
+            "=" * 70,
+            f"Classes: {stats['num_training_classes']} training | "
+            f"{stats['num_total_classes']} total "
+            f"(+ {stats['num_oneshot_classes']} oneshot)",
+            f"Granularity: {stats['class_granularity']}",
+            f"Views: {stats['views']} (n={stats['num_views']})",
+            f"Min images per class: {stats['min_images']}",
+            f"Seed: {stats['seed']} (reproducible)",
+            "\nText Descriptions:",
+            f"  Train: {stats['description_strategy']['train']}",
+            f"  Val:   {stats['description_strategy']['val']}",
+            f"  Test:  {stats['description_strategy']['test']}",
+            "\nData Splits:",
+            f"  Train:  {stats['splits']['train']['samples']:6d} samples "
+            f"({stats['splits']['train']['ratio']:.1%}) - "
+            f"{stats['splits']['train']['classes']}",
+            f"  Val:    {stats['splits']['val']['samples']:6d} samples "
+            f"({stats['splits']['val']['ratio']:.1%}) - "
+            f"{stats['splits']['val']['classes']}",
+            f"  Test:   {stats['splits']['test']['samples']:6d} samples "
+            f"({stats['splits']['test']['ratio']:.1%}) - "
+            f"{stats['splits']['test']['classes']}",
+        ]
+        if stats["splits"]["test"]["includes_oneshot"]:
+            lines.append(
+                f"    includes {stats['splits']['test']['oneshot_samples']} "
+                "one-shot samples"
+            )
+        lines.append("=" * 70)
+        return "\n".join(lines)
+
+    def __repr__(self) -> str:
+        """Return a concise string representation for debugging.
+
+        Returns:
+            Formatted representation string.
+        """
+        return (
+            f"CarDataset(regular_classes={len(self.regular_classes)}, "
+            f"oneshot_classes={len(self.oneshot_classes)}, "
+            f"views={len(self.views)})"
+        )
+
+
+class MPerClassSamplerWrapper:
+    """Wrap ``MPerClassSampler`` for use with ``CarDataset`` sample tuples."""
+
+    def __init__(
+        self,
+        samples: list[tuple[Any, ...]],
+        m: int = DEFAULT_K,
+        batch_size: int | None = None,
+        length_before_new_iter: int | None = None,
+    ) -> None:
+        """Initialize the sampler wrapper.
+
+        Args:
+            samples: List of ``(class_key, image_paths)`` tuples.
+            m: Number of samples per class per batch.
+            batch_size: Total batch size. Defaults to ``min(4, num_classes) * m``.
+            length_before_new_iter: Iterator length before reset.
+        """
+        self.samples = samples
+        self.labels: list[int] = []
+        self.class_key_to_label: dict[Any, int] = {}
+
+        current_label = 0
+        for sample in samples:
+            class_key = sample[0]
+            if class_key not in self.class_key_to_label:
+                self.class_key_to_label[class_key] = current_label
+                current_label += 1
+            self.labels.append(self.class_key_to_label[class_key])
+
+        num_classes = len(set(self.labels))
+        if batch_size is None:
+            batch_size = min(4, num_classes) * m
+        if length_before_new_iter is None:
+            length_before_new_iter = len(self.labels)
+
+        self.sampler = MPerClassSampler(
+            labels=self.labels,
+            m=m,
+            batch_size=batch_size,
+            length_before_new_iter=length_before_new_iter,
+        )
+
+        logging.info(
+            f"MPerClassSamplerWrapper: {num_classes} classes, "
+            f"{len(self.labels)} samples, m={m}, batch_size={batch_size}"
+        )
+
+    def __iter__(self) -> Iterator[int]:
+        """Yield individual sample indices.
+
+        Returns:
+            Iterator over integer sample indices.
+        """
+        return iter(self.sampler)
+
+    def __len__(self) -> int:
+        """Return the number of indices yielded per iteration.
+
+        Returns:
+            Sampler length.
+        """
+        return int(len(self.sampler))
+
+
+def robust_collate_fn(batch: list[dict[str, Any] | None]) -> Any:
+    """Collate a batch while dropping ``None`` entries from failed loads.
+
+    Args:
+        batch: List of sample dictionaries or ``None`` values.
+
+    Returns:
+        Collated batch containing only valid samples.
+
+    Raises:
+        RuntimeError: If every sample in the batch failed to load.
+    """
+    valid_batch = [s for s in batch if s is not None]
+
+    if not valid_batch:
+        raise RuntimeError("All samples in the batch failed to load")
+
+    if len(valid_batch) < len(batch):
+        logging.warning(
+            f"Dropped {len(batch) - len(valid_batch)} invalid sample(s) from batch"
+        )
+
+    return default_collate(valid_batch)
+
+
+def create_car_dataset(
+    df: pd.DataFrame,
+    views: list[str] | None = None,
+    min_images: int = DEFAULT_MIN_IMAGES,
+    train_ratio: float = DEFAULT_TRAIN_RATIO,
+    val_ratio: float = DEFAULT_VAL_RATIO,
+    test_ratio: float = DEFAULT_TEST_RATIO,
+    train_transform: Any = None,
+    val_transform: Any = None,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    num_workers: int = DEFAULT_NUM_WORKERS,
+    seed: int = DEFAULT_SEED,
+    sampling_strategy: str = "standard",
+    p_classes: int = DEFAULT_P,
+    k_samples: int = DEFAULT_K,
+    **dataset_kwargs: Any,
+) -> dict[str, Any]:
+    """Create a ``CarDataset`` with percentage-based splits and DataLoaders.
+
+    Args:
+        df: DataFrame with dataset records.
+        views: Viewpoints to include.
+        min_images: Minimum images per class for regular classes.
+        train_ratio: Fraction allocated to training.
+        val_ratio: Fraction allocated to validation.
+        test_ratio: Fraction allocated to test.
+        train_transform: Transform applied to training images.
+        val_transform: Transform applied to validation and test images.
+        batch_size: DataLoader batch size.
+        num_workers: Number of DataLoader worker processes.
+        seed: Random seed.
+        sampling_strategy: ``'standard'`` or ``'pk'``.
+        p_classes: Classes per batch when using ``'pk'`` sampling.
+        k_samples: Samples per class when using ``'pk'`` sampling.
+        **dataset_kwargs: Extra keyword arguments forwarded to ``CarDataset``.
+
+    Returns:
+        Dictionary with ``dataset``, ``train_loader``, ``val_loader``,
+        ``test_loader``, and ``train_sampler``.
+
+    Raises:
+        ValueError: If ``sampling_strategy`` is unsupported.
+    """
+    valid_strategies = ("standard", "pk")
+    if sampling_strategy not in valid_strategies:
+        raise ValueError(f"sampling_strategy must be one of {valid_strategies}")
+
+    base_dataset = CarDataset(
+        df=df,
+        views=views,
+        min_images=min_images,
+        train_ratio=train_ratio,
+        val_ratio=val_ratio,
+        test_ratio=test_ratio,
+        transform=None,
+        seed=seed,
+        **dataset_kwargs,
+    )
+
+    if train_transform is None:
+        train_transform = create_standard_transform(augment=True)
+    if val_transform is None:
+        val_transform = create_standard_transform(augment=False)
+
+    train_dataset = copy.deepcopy(base_dataset)
+    train_dataset.transform = train_transform
+    train_dataset.set_split("train")
+
+    train_sampler: MPerClassSamplerWrapper | None
+    if sampling_strategy == "standard":
+        train_sampler = None
+        train_loader = DataLoader(
+            train_dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=num_workers,
+            pin_memory=True,
+            collate_fn=robust_collate_fn,
+        )
+        logging.info(f"Train loader: standard shuffle, batch_size={batch_size}")
+    else:
+        train_sampler = MPerClassSamplerWrapper(
+            base_dataset.train_samples,
+            m=k_samples,
+            batch_size=p_classes * k_samples,
+            length_before_new_iter=len(base_dataset.train_samples),
+        )
+        train_loader = DataLoader(
+            train_dataset,
+            batch_size=p_classes * k_samples,
+            sampler=train_sampler,
+            num_workers=num_workers,
+            pin_memory=True,
+            collate_fn=robust_collate_fn,
+        )
+        logging.info(
+            f"Train loader: P x K sampling (MPerClassSampler), "
+            f"P={p_classes}, K={k_samples}, batch_size={p_classes * k_samples}"
+        )
+
+    val_dataset = copy.deepcopy(base_dataset)
+    val_dataset.transform = val_transform
+    val_dataset.set_split("val")
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True,
+        collate_fn=robust_collate_fn,
+    )
+
+    test_dataset = copy.deepcopy(base_dataset)
+    test_dataset.transform = val_transform
+    test_dataset.set_split("test")
+    test_loader = DataLoader(
+        test_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=num_workers,
+        pin_memory=True,
+        collate_fn=robust_collate_fn,
+    )
+
+    logging.info(
+        "Transforms - train: with augmentation | val/test: without augmentation"
+    )
+
+    return {
+        "dataset": base_dataset,
+        "train_loader": train_loader,
+        "val_loader": val_loader,
+        "test_loader": test_loader,
+        "train_sampler": train_sampler,
+    }

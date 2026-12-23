@@ -1,40 +1,34 @@
-﻿import json
+"""One-shot sensitivity evaluation script for vision and CLIP models."""
+
+import json
 import logging
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import torch
-from tqdm import tqdm
-from sklearn.manifold import TSNE
 from sklearn.cluster import DBSCAN
+from sklearn.manifold import TSNE
 from sklearn.metrics import adjusted_rand_score, silhouette_score
+from tqdm import tqdm
 
-# --- PROJECT IMPORTS ---
-from src.models.MyVisionModel import create_vision_model
-from src.models.MyCLIPModel import create_clip_model
-from src.data.MyDataset import create_car_dataset
-from src.config.TransformConfig import create_standard_transform
+import src.models.vision_model
+from scripts.common import resolve_repo_path
+from src.config.transform_config import create_standard_transform
+from src.data.car_dataset import create_car_dataset
+from src.models.clip_model import create_clip_model
+from src.models.vision_model import create_vision_model
 
-import src.models.MyVisionModel
-src.models.MyVisionModel.DEFAULT_WEIGHTS_FILENAME = "vision_model.pth"
-# ------------------------------------------------------
+src.models.vision_model.DEFAULT_WEIGHTS_FILENAME = "vision_model.pth"
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def resolve_repo_path(path_str: str) -> Path:
-    """Resolve a path relative to repository root unless absolute."""
-    path = Path(path_str)
-    return path if path.is_absolute() else REPO_ROOT / path
-
-# Configure logging
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logging.basicConfig(
+    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
+)
 logger = logging.getLogger(__name__)
 
-# ============================================================================
-# 1. HARDCODED CONFIGURATION
-# ============================================================================
 
 ONESHOT_RATIOS = [0.0, 0.25, 0.5, 0.75, 1.0]
 
@@ -49,24 +43,29 @@ DATASET_CONFIG = {
     "val_ratio": 0.15,
     "test_ratio": 0.15,
     "grayscale": True,
-    "use_bbox": True
+    "use_bbox": True,
 }
 
-# --- EXPERIMENTS ---
 EXP_RESNET = {
     "id": "ResNet50_MultiSim",
     "type": "vision",
     "model_name": "resnet50",
     "weights_type": "IMAGENET1K_V1",
     "objective": "metric_learning",
-    "model_dir": "results/models/resnet50/metric learning/multisimilarity/finetuning/front + rear",
+    "model_dir": (
+        "results/models/resnet50/metric learning/"
+        "multisimilarity/finetuning/front + rear"
+    ),
     "tsne_params": {
-        'n_components': 2, 'perplexity': 148, 'learning_rate': 42.10, 'max_iter': 1657, 
-        'early_exaggeration': 34.08, 'metric': 'euclidean', 'init': 'pca'
+        "n_components": 2,
+        "perplexity": 148,
+        "learning_rate": 42.10,
+        "max_iter": 1657,
+        "early_exaggeration": 34.08,
+        "metric": "euclidean",
+        "init": "pca",
     },
-    "dbscan_params": {
-        'eps': 0.3999, 'min_samples': 2, 'metric': 'euclidean'
-    }
+    "dbscan_params": {"eps": 0.3999, "min_samples": 2, "metric": "euclidean"},
 }
 
 EXP_VIT = {
@@ -75,14 +74,19 @@ EXP_VIT = {
     "model_name": "vit_b_16",
     "weights_type": "IMAGENET1K_V1",
     "objective": "metric_learning",
-    "model_dir": "results/models/vitb16/metric learning/contrastive/finetuning/front + rear",
+    "model_dir": (
+        "results/models/vitb16/metric learning/contrastive/finetuning/front + rear"
+    ),
     "tsne_params": {
-        'n_components': 2, 'perplexity': 135, 'learning_rate': 45.67, 'max_iter': 2148, 
-        'early_exaggeration': 13.26, 'metric': 'euclidean', 'init': 'pca'
+        "n_components": 2,
+        "perplexity": 135,
+        "learning_rate": 45.67,
+        "max_iter": 2148,
+        "early_exaggeration": 13.26,
+        "metric": "euclidean",
+        "init": "pca",
     },
-    "dbscan_params": {
-        'eps': 0.4825, 'min_samples': 2, 'metric': 'euclidean'
-    }
+    "dbscan_params": {"eps": 0.4825, "min_samples": 2, "metric": "euclidean"},
 }
 
 EXP_CLIP = {
@@ -90,21 +94,23 @@ EXP_CLIP = {
     "type": "clip",
     "model_name": "clip-vit-base-patch32",
     "objective": "CLIP",
-    "model_dir": "results/models/clip/min_images_study/finetuning/10 images/front + rear",
+    "model_dir": (
+        "results/models/clip/min_images_study/finetuning/10 images/front + rear"
+    ),
     "tsne_params": {
-        'n_components': 2, 'perplexity': 116, 'learning_rate': 37.06, 'max_iter': 2023, 
-        'early_exaggeration': 5.75, 'metric': 'euclidean', 'init': 'pca'
+        "n_components": 2,
+        "perplexity": 116,
+        "learning_rate": 37.06,
+        "max_iter": 2023,
+        "early_exaggeration": 5.75,
+        "metric": "euclidean",
+        "init": "pca",
     },
-    "dbscan_params": {
-        'eps': 0.2098, 'min_samples': 2, 'metric': 'euclidean'
-    }
+    "dbscan_params": {"eps": 0.2098, "min_samples": 2, "metric": "euclidean"},
 }
 
 EXPERIMENTS = [EXP_RESNET, EXP_VIT, EXP_CLIP]
 
-# ============================================================================
-# 2. FUNCTIONS
-# ============================================================================
 
 def extract_features_and_labels(model, dataset_dict, model_type):
     """Extract embeddings and labels from the test loader.
@@ -120,20 +126,20 @@ def extract_features_and_labels(model, dataset_dict, model_type):
         - Ground-truth label indices as numpy array.
     """
     device = model.device
-    test_loader = dataset_dict['test_loader']
+    test_loader = dataset_dict["test_loader"]
     all_embeddings = []
     all_labels = []
 
     model.eval()
     with torch.no_grad():
         for batch in tqdm(test_loader, desc="Extracting Embeddings", leave=False):
-            images = batch['images'].to(device)
-            labels = batch['labels']
+            images = batch["images"].to(device)
+            labels = batch["labels"]
 
-            if model_type == 'vision':
+            if model_type == "vision":
                 embeddings = model(images)
             else:
-                texts = batch['text_description']
+                texts = batch["text_description"]
                 img_emb, txt_emb = model.extract_joint_embeddings(images, texts)
                 embeddings = torch.cat([img_emb, txt_emb], dim=1)
 
@@ -172,8 +178,8 @@ def create_dataset_for_ratio(df_full, ratio, experiment_type):
         batch_size=DATASET_CONFIG["batch_size"],
         include_oneshot_in_test=True,
         oneshot_ratio=ratio,
-        model_type='multimodal' if experiment_type == 'clip' else 'vision',
-        description_include='full',
+        model_type="multimodal" if experiment_type == "clip" else "vision",
+        description_include="full",
     )
 
 
@@ -193,17 +199,16 @@ def load_experiment_model(exp, dataset_dict, device):
     """
     dir_path = resolve_repo_path(exp["model_dir"])
 
-    if exp['type'] == 'vision':
+    if exp["type"] == "vision":
         model = create_vision_model(
-            model_name=exp['model_name'],
-            weights=exp['weights_type'],
+            model_name=exp["model_name"],
+            weights=exp["weights_type"],
             device=device,
-            objective=exp['objective'],
+            objective=exp["objective"],
             dataset_dict=dataset_dict,
             batch_size=DATASET_CONFIG["batch_size"],
         )
 
-        # VisionModel expects `vision_model.pth` inside the `model.pth` folder.
         vision_weights_folder = dir_path / "model.pth"
         if not vision_weights_folder.exists():
             raise FileNotFoundError(f"Folder not found: {vision_weights_folder}")
@@ -211,13 +216,12 @@ def load_experiment_model(exp, dataset_dict, device):
         return model
 
     model = create_clip_model(
-        model_name=exp['model_name'],
+        model_name=exp["model_name"],
         device=device,
         dataset_dict=dataset_dict,
         batch_size=DATASET_CONFIG["batch_size"],
     )
 
-    # CLIP expects `model.pth` directly in the experiment directory.
     clip_file_path = dir_path / "model.pth"
     if not clip_file_path.exists():
         raise FileNotFoundError(f"model.pth does not exist in {dir_path}")
@@ -234,15 +238,11 @@ def build_clusters_output(y_pred, y_true_names):
         clusters_dict[str(int(cluster_id))] = names
     return clusters_dict
 
-# ============================================================================
-# 3. EXECUTION
-# ============================================================================
 
 def run_study():
     """Run one-shot sensitivity analysis for all configured experiments."""
     results_summary = []
 
-    # Validate dataset
     dataset_path = resolve_repo_path(DATASET_CONFIG["dataset_path"])
     if not dataset_path.exists():
         logger.error(f"DATASET NOT FOUND: {DATASET_CONFIG['dataset_path']}")
@@ -250,13 +250,13 @@ def run_study():
 
     df_full = pd.read_csv(dataset_path)
 
-    device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     base_out_dir = REPO_ROOT / "results/sensitivity_test"
     base_out_dir.mkdir(parents=True, exist_ok=True)
 
     for exp in EXPERIMENTS:
-        logger.info(f"\n{'='*80}\nPROCESSING: {exp['id']}\n{'='*80}")
-        
+        logger.info(f"\n{'=' * 80}\nPROCESSING: {exp['id']}\n{'=' * 80}")
+
         dir_path = resolve_repo_path(exp["model_dir"])
         if not dir_path.exists():
             logger.error(f"DIRECTORY NOT FOUND: {dir_path}")
@@ -266,48 +266,56 @@ def run_study():
             logger.info(f"--> One-shot ratio: {ratio}")
 
             try:
-                # 1. Dataset
-                dataset_dict = create_dataset_for_ratio(df_full, ratio, exp['type'])
-                label_encoder = dataset_dict['dataset'].get_label_encoder_for_evaluation()
+                dataset_dict = create_dataset_for_ratio(df_full, ratio, exp["type"])
+                label_encoder = dataset_dict[
+                    "dataset"
+                ].get_label_encoder_for_evaluation()
 
-                # 2. Load model
                 model = load_experiment_model(exp, dataset_dict, device)
 
-                # 3. Embeddings
-                X, y_true_indices = extract_features_and_labels(model, dataset_dict, exp['type'])
+                features, y_true_indices = extract_features_and_labels(
+                    model, dataset_dict, exp["type"]
+                )
 
-                if X.shape[0] == 0:
+                if features.shape[0] == 0:
                     logger.warning("Dataset is empty. Skipping.")
                     continue
 
-                # 4. t-SNE
-                tsne_kwargs = exp['tsne_params'].copy()
-                if 'n_jobs' in tsne_kwargs:
-                    del tsne_kwargs['n_jobs']
+                tsne_kwargs = exp["tsne_params"].copy()
+                if "n_jobs" in tsne_kwargs:
+                    del tsne_kwargs["n_jobs"]
 
                 tsne = TSNE(random_state=42, **tsne_kwargs)
-                X_reduced = tsne.fit_transform(X)
+                features_reduced = tsne.fit_transform(features)
 
-                # 5. DBSCAN
-                clusterer = DBSCAN(**exp['dbscan_params'])
-                y_pred = clusterer.fit_predict(X_reduced)
+                clusterer = DBSCAN(**exp["dbscan_params"])
+                y_pred = clusterer.fit_predict(features_reduced)
 
-                # 6. Metrics
                 unique_clusters = set(y_pred)
                 n_clusters = len(unique_clusters) - (1 if -1 in y_pred else 0)
                 n_noise = list(y_pred).count(-1)
 
-                ari = adjusted_rand_score(y_true_indices, y_pred) if len(unique_clusters) > 1 else 0.0
-                sil = silhouette_score(X_reduced, y_pred) if len(unique_clusters) > 1 else -1.0
+                ari = (
+                    adjusted_rand_score(y_true_indices, y_pred)
+                    if len(unique_clusters) > 1
+                    else 0.0
+                )
+                sil = (
+                    silhouette_score(features_reduced, y_pred)
+                    if len(unique_clusters) > 1
+                    else -1.0
+                )
 
-                logger.info(f"    ARI={ari:.4f}, Sil={sil:.4f}, Clusters={n_clusters}, Noise={n_noise}")
+                logger.info(
+                    f"    ARI={ari:.4f}, Sil={sil:.4f}, "
+                    f"Clusters={n_clusters}, Noise={n_noise}"
+                )
 
-                # 7. JSON Output
                 y_true_names = label_encoder.inverse_transform(y_true_indices)
                 clusters_dict = build_clusters_output(y_pred, y_true_names)
 
                 json_output = {
-                    "experiment_id": exp['id'],
+                    "experiment_id": exp["id"],
                     "ratio": ratio,
                     "metrics": {
                         "ari": float(ari),
@@ -319,19 +327,21 @@ def run_study():
                 }
 
                 json_filename = f"clusters_{exp['id']}_ratio_{ratio}.json"
-                with open(base_out_dir / json_filename, 'w', encoding='utf-8') as f:
+                with open(base_out_dir / json_filename, "w", encoding="utf-8") as f:
                     json.dump(json_output, f, indent=4, ensure_ascii=False)
 
-                results_summary.append({
-                    "Model": exp['id'],
-                    "OneShot_Ratio": ratio,
-                    "ARI": ari,
-                    "Silhouette": sil,
-                    "Clusters": n_clusters,
-                    "Noise_Samples": n_noise,
-                    "Total_Samples": len(X),
-                    "JSON_File": json_filename,
-                })
+                results_summary.append(
+                    {
+                        "Model": exp["id"],
+                        "OneShot_Ratio": ratio,
+                        "ARI": ari,
+                        "Silhouette": sil,
+                        "Clusters": n_clusters,
+                        "Noise_Samples": n_noise,
+                        "Total_Samples": len(features),
+                        "JSON_File": json_filename,
+                    }
+                )
 
                 del model
                 del dataset_dict
@@ -340,9 +350,9 @@ def run_study():
             except Exception as e:
                 logger.error(f"CRITICAL ERROR: {e}")
                 import traceback
+
                 traceback.print_exc()
 
-    # Save CSV
     if results_summary:
         df_results = pd.DataFrame(results_summary)
         out_csv = base_out_dir / "oneshot_sensitivity_results.csv"
@@ -350,6 +360,6 @@ def run_study():
         logger.info(f"\nCompleted. CSV saved to: {out_csv}")
         print(df_results)
 
+
 if __name__ == "__main__":
     run_study()
-

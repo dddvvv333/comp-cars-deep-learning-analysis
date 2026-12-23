@@ -1,619 +1,492 @@
-"""
-Tests for ``src.models`` — metric-learning losses, miners, and model APIs.
-
-Coverage:
-    Loss wrappers: construction with default and custom parameters, forward
-    pass shape/type, value range checks, and error cases for unsupported
-    arguments.
-    Factory functions: create_metric_learning_loss for every supported loss
-    type, create_miner for every supported miner type.
-    Model APIs (MultiViewVisionModel, MultiViewCLIPModel): class existence,
-    required method presence, and exception hierarchy — no heavyweight model
-    instantiation is performed here (that would require downloading pretrained
-    weights and is out of scope for unit tests).
-
-Markers:
-    unit — all tests here are pure PyTorch / Python logic with no I/O.
-"""
+"""Offline unit tests for ``src.models``."""
 
 from __future__ import annotations
 
-__all__: list[str] = []
+import math
+from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
 import torch.nn as nn
 
+import src.models as models_pkg
+from src.defaults import DEFAULT_ARCFACE_SCALE, DEFAULT_CONTRASTIVE_MARGIN
 from src.models import (
     ArcFaceLossWrapper,
     CLIPLoss,
     CLIPModelError,
     ContrastiveLossWrapper,
     MultiSimilarityLossWrapper,
-    MultiViewCLIPModel,
     MultiViewVisionModel,
     NTXentLossWrapper,
     TripletLossWrapper,
     VisionModelError,
     create_clip_model,
-    create_miner,
     create_metric_learning_loss,
+    create_miner,
     create_vision_model,
 )
-from src.defaults import (
-    DEFAULT_ARCFACE_MARGIN,
-    DEFAULT_ARCFACE_SCALE,
-    DEFAULT_CONTRASTIVE_MARGIN,
-    DEFAULT_TRIPLET_MARGIN,
-)
+from src.models.base import setup_amp_scaler, validate_common_model_params
+from src.models.clip_model import CLIPModel, CLIPProcessor
+from src.models.vision_model import models as tv_models
+from tests.conftest import DummyCLIPBackbone, DummyCLIPProcessor, DummyVisionBackbone
 
 
-# --------------------------------------------------------------------------- #
-# Shared helpers                                                               #
-# --------------------------------------------------------------------------- #
-
-def _random_embeddings(batch: int = 16, dim: int = 64) -> torch.Tensor:
-    """Return L2-normalised random embeddings of shape (batch, dim)."""
-    x = torch.randn(batch, dim)
-    return torch.nn.functional.normalize(x, p=2, dim=1)
+def _random_embeddings(batch: int = 12, dim: int = 16) -> torch.Tensor:
+    """Return L2-normalized random embeddings."""
+    return torch.nn.functional.normalize(torch.randn(batch, dim), p=2, dim=1)
 
 
-def _random_labels(batch: int = 16, num_classes: int = 4) -> torch.Tensor:
-    """Return integer labels in [0, num_classes) of shape (batch,)."""
+def _random_labels(batch: int = 12, num_classes: int = 3) -> torch.Tensor:
+    """Return integer labels tensor."""
     return torch.randint(0, num_classes, (batch,))
 
 
-# --------------------------------------------------------------------------- #
-# TripletLossWrapper                                                           #
-# --------------------------------------------------------------------------- #
-
-class TestTripletLossWrapper:
-    """TripletLossWrapper construction and forward pass."""
+class TestBaseHelpers:
+    """Verify shared model validation and AMP helpers."""
 
     @pytest.mark.unit
-    def test_default_init(self) -> None:
-        """TripletLossWrapper can be created with no arguments."""
-        loss_fn = TripletLossWrapper()
-        assert loss_fn is not None
+    def test_validate_common_model_params_errors(
+        self,
+        synthetic_dataset_dict: dict[str, Any],
+    ) -> None:
+        """Validation rejects invalid names, devices, batch sizes, and loaders."""
+        with pytest.raises(ValueError, match="name"):
+            validate_common_model_params(
+                "", torch.device("cpu"), synthetic_dataset_dict, 4
+            )
+        with pytest.raises(ValueError, match="device"):
+            validate_common_model_params("m", None, synthetic_dataset_dict, 4)
+        with pytest.raises(ValueError, match="device"):
+            validate_common_model_params("m", "cpu", synthetic_dataset_dict, 4)
+        with pytest.raises(ValueError, match="batch_size"):
+            validate_common_model_params(
+                "m", torch.device("cpu"), synthetic_dataset_dict, 0
+            )
+        with pytest.raises(ValueError, match="dataset_dict"):
+            validate_common_model_params("m", torch.device("cpu"), None, 4)
+        with pytest.raises(ValueError, match="train_loader"):
+            validate_common_model_params("m", torch.device("cpu"), {}, 4)
+        bad_dict = dict(synthetic_dataset_dict, val_loader="not_a_loader")
+        with pytest.raises(ValueError, match="DataLoader"):
+            validate_common_model_params("m", torch.device("cpu"), bad_dict, 4)
 
     @pytest.mark.unit
-    def test_default_margin_stored(self) -> None:
-        """Default margin attribute matches DEFAULT_TRIPLET_MARGIN."""
-        loss_fn = TripletLossWrapper()
-        assert loss_fn.margin == pytest.approx(DEFAULT_TRIPLET_MARGIN)
+    def test_setup_amp_scaler_cpu(self) -> None:
+        """AMP is disabled on CPU with a warning."""
+        enabled, scaler = setup_amp_scaler(torch.device("cpu"), use_amp=True)
+        assert enabled is False
+        assert scaler is None
+        enabled2, scaler2 = setup_amp_scaler(torch.device("cpu"), use_amp=False)
+        assert enabled2 is False
+        assert scaler2 is None
+
+
+class TestMetricLearningLosses:
+    """Verify loss wrappers and factories."""
 
     @pytest.mark.unit
-    def test_is_nn_module(self) -> None:
-        """TripletLossWrapper is a torch.nn.Module subclass."""
-        assert isinstance(TripletLossWrapper(), nn.Module)
+    @pytest.mark.parametrize("distance", ["euclidean", "cosine", "dot"])
+    @pytest.mark.parametrize("reducer", ["mean", "sum", "other"])
+    def test_triplet_loss(self, distance: str, reducer: str) -> None:
+        """Triplet loss supports all distances and reducers."""
+        loss_fn = TripletLossWrapper(margin=0.2, distance=distance, reducer=reducer)
+        value = loss_fn(_random_embeddings(), _random_labels())
+        assert value.ndim == 0
 
     @pytest.mark.unit
-    def test_forward_returns_scalar_tensor(self) -> None:
-        """forward() returns a scalar torch.Tensor."""
-        loss_fn = TripletLossWrapper()
-        embeddings = _random_embeddings()
-        labels = _random_labels()
-        result = loss_fn(embeddings, labels)
-        assert isinstance(result, torch.Tensor)
-        assert result.ndim == 0  # scalar
-
-    @pytest.mark.unit
-    def test_forward_value_is_non_negative(self) -> None:
-        """Triplet loss must be >= 0."""
-        loss_fn = TripletLossWrapper()
-        result = loss_fn(_random_embeddings(), _random_labels())
-        assert result.item() >= 0.0
-
-    @pytest.mark.unit
-    def test_cosine_distance_variant(self) -> None:
-        """distance='cosine' creates successfully and produces a scalar."""
-        loss_fn = TripletLossWrapper(distance="cosine")
-        result = loss_fn(_random_embeddings(), _random_labels())
-        assert result.ndim == 0
-
-    @pytest.mark.unit
-    def test_dot_distance_variant(self) -> None:
-        """distance='dot' creates successfully and produces a scalar."""
-        loss_fn = TripletLossWrapper(distance="dot")
-        result = loss_fn(_random_embeddings(), _random_labels())
-        assert result.ndim == 0
-
-    @pytest.mark.unit
-    def test_unsupported_distance_raises(self) -> None:
-        """An unsupported distance string raises ValueError."""
+    def test_triplet_invalid_distance_raises(self) -> None:
+        """Unsupported triplet distance raises ``ValueError``."""
         with pytest.raises(ValueError, match="Unsupported distance"):
             TripletLossWrapper(distance="manhattan")
 
-
-# --------------------------------------------------------------------------- #
-# ContrastiveLossWrapper                                                       #
-# --------------------------------------------------------------------------- #
-
-class TestContrastiveLossWrapper:
-    """ContrastiveLossWrapper construction and forward pass."""
-
     @pytest.mark.unit
-    def test_default_init(self) -> None:
-        """ContrastiveLossWrapper can be created with default arguments."""
-        assert ContrastiveLossWrapper() is not None
-
-    @pytest.mark.unit
-    def test_default_margins_stored(self) -> None:
-        """Default neg_margin and pos_margin attributes are set correctly."""
+    def test_contrastive_loss(self) -> None:
+        """Contrastive loss runs forward and validates distance."""
         loss_fn = ContrastiveLossWrapper()
         assert loss_fn.neg_margin == pytest.approx(DEFAULT_CONTRASTIVE_MARGIN)
-        assert loss_fn.pos_margin == pytest.approx(0.0)
-
-    @pytest.mark.unit
-    def test_forward_returns_scalar(self) -> None:
-        """forward() returns a scalar tensor."""
-        result = ContrastiveLossWrapper()(_random_embeddings(), _random_labels())
-        assert result.ndim == 0
-
-    @pytest.mark.unit
-    def test_forward_non_negative(self) -> None:
-        """Contrastive loss must be >= 0."""
-        result = ContrastiveLossWrapper()(_random_embeddings(), _random_labels())
-        assert result.item() >= 0.0
-
-    @pytest.mark.unit
-    def test_unsupported_distance_raises(self) -> None:
-        """An unsupported distance string raises ValueError."""
+        assert loss_fn(_random_embeddings(), _random_labels()).ndim == 0
         with pytest.raises(ValueError, match="Unsupported distance"):
-            ContrastiveLossWrapper(distance="chebyshev")
-
-
-# --------------------------------------------------------------------------- #
-# NTXentLossWrapper                                                            #
-# --------------------------------------------------------------------------- #
-
-class TestNTXentLossWrapper:
-    """NTXentLossWrapper (InfoNCE) construction and forward pass."""
+            ContrastiveLossWrapper(distance="dot")
 
     @pytest.mark.unit
-    def test_default_init(self) -> None:
-        """NTXentLossWrapper can be created with no arguments."""
-        assert NTXentLossWrapper() is not None
-
-    @pytest.mark.unit
-    def test_forward_returns_scalar(self) -> None:
-        """forward() returns a scalar tensor."""
-        loss_fn = NTXentLossWrapper()
-        result = loss_fn(_random_embeddings(), _random_labels())
-        assert result.ndim == 0
-
-    @pytest.mark.unit
-    def test_custom_temperature(self) -> None:
-        """A custom temperature does not prevent construction or a forward pass."""
-        loss_fn = NTXentLossWrapper(temperature=0.1)
-        result = loss_fn(_random_embeddings(), _random_labels())
-        assert result.ndim == 0
-
-
-# --------------------------------------------------------------------------- #
-# MultiSimilarityLossWrapper                                                   #
-# --------------------------------------------------------------------------- #
-
-class TestMultiSimilarityLossWrapper:
-    """MultiSimilarityLossWrapper construction and forward pass."""
-
-    @pytest.mark.unit
-    def test_default_init(self) -> None:
-        """MultiSimilarityLossWrapper can be created with no arguments."""
-        assert MultiSimilarityLossWrapper() is not None
-
-    @pytest.mark.unit
-    def test_forward_returns_scalar(self) -> None:
-        """forward() returns a scalar tensor."""
-        result = MultiSimilarityLossWrapper()(_random_embeddings(), _random_labels())
-        assert result.ndim == 0
-
-
-# --------------------------------------------------------------------------- #
-# ArcFaceLossWrapper                                                           #
-# --------------------------------------------------------------------------- #
-
-class TestArcFaceLossWrapper:
-    """ArcFaceLossWrapper construction, attributes, and forward pass."""
-
-    @pytest.mark.unit
-    def test_default_init(self) -> None:
-        """ArcFaceLossWrapper can be created with required arguments."""
-        loss_fn = ArcFaceLossWrapper(num_classes=10, embedding_dim=64)
-        assert loss_fn is not None
-
-    @pytest.mark.unit
-    def test_is_nn_module(self) -> None:
-        """ArcFaceLossWrapper is a torch.nn.Module subclass."""
-        assert isinstance(ArcFaceLossWrapper(num_classes=10, embedding_dim=64), nn.Module)
-
-    @pytest.mark.unit
-    def test_num_classes_stored(self) -> None:
-        """num_classes attribute is set correctly."""
-        loss_fn = ArcFaceLossWrapper(num_classes=10, embedding_dim=64)
-        assert loss_fn.num_classes == 10
-
-    @pytest.mark.unit
-    def test_embedding_dim_stored(self) -> None:
-        """embedding_dim attribute is set correctly."""
-        loss_fn = ArcFaceLossWrapper(num_classes=10, embedding_dim=64)
-        assert loss_fn.embedding_dim == 64
-
-    @pytest.mark.unit
-    def test_default_scale_stored(self) -> None:
-        """Default scale attribute matches DEFAULT_ARCFACE_SCALE."""
-        loss_fn = ArcFaceLossWrapper(num_classes=10, embedding_dim=64)
+    def test_arcface_loss(self) -> None:
+        """ArcFace loss converts radian margins and computes logits."""
+        loss_fn = ArcFaceLossWrapper(num_classes=3, embedding_dim=16, margin=0.3)
         assert loss_fn.scale == pytest.approx(DEFAULT_ARCFACE_SCALE)
+        assert loss_fn.margin == pytest.approx(math.degrees(0.3))
+        emb = _random_embeddings()
+        assert loss_fn(emb, _random_labels()).ndim == 0
+        assert loss_fn.get_logits(emb).shape == (12, 3)
 
     @pytest.mark.unit
-    def test_custom_margin_stored(self) -> None:
-        """A custom radian margin is converted to degrees and stored."""
-        import math
-        margin_rad = 0.3
-        loss_fn = ArcFaceLossWrapper(num_classes=10, embedding_dim=64, margin=margin_rad)
-        assert loss_fn.margin == pytest.approx(math.degrees(margin_rad), rel=1e-5)
+    def test_ntxent_multisimilarity_and_clip_losses(self) -> None:
+        """NT-Xent, MultiSimilarity, and CLIP losses return scalar tensors."""
+        emb, lbl = _random_embeddings(), _random_labels()
+        assert NTXentLossWrapper()(emb, lbl).ndim == 0
+        assert MultiSimilarityLossWrapper()(emb, lbl).ndim == 0
+        logits = torch.eye(4) * 20.0
+        assert CLIPLoss()(logits, logits.T).item() < 0.1
 
     @pytest.mark.unit
-    def test_forward_returns_scalar_tensor(self) -> None:
-        """forward() returns a scalar torch.Tensor."""
-        loss_fn = ArcFaceLossWrapper(num_classes=4, embedding_dim=64)
-        embeddings = _random_embeddings(batch=16, dim=64)
-        labels = _random_labels(batch=16, num_classes=4)
-        result = loss_fn(embeddings, labels)
-        assert isinstance(result, torch.Tensor)
-        assert result.ndim == 0
+    @pytest.mark.parametrize(
+        "loss_type",
+        [
+            "triplet",
+            "contrastive",
+            "ntxent",
+            "multisimilarity",
+            "multi_similarity",
+            "clip",
+        ],
+    )
+    def test_create_metric_learning_loss(self, loss_type: str) -> None:
+        """Loss factory returns ``nn.Module`` instances."""
+        assert isinstance(create_metric_learning_loss(loss_type), nn.Module)
 
     @pytest.mark.unit
-    def test_forward_value_is_non_negative(self) -> None:
-        """ArcFace loss must be >= 0."""
-        loss_fn = ArcFaceLossWrapper(num_classes=4, embedding_dim=64)
-        result = loss_fn(_random_embeddings(dim=64), _random_labels())
-        assert result.item() >= 0.0
-
-    @pytest.mark.unit
-    def test_get_logits_returns_correct_shape(self) -> None:
-        """get_logits() returns a tensor of shape (batch, num_classes)."""
-        num_classes = 8
-        dim = 64
-        loss_fn = ArcFaceLossWrapper(num_classes=num_classes, embedding_dim=dim)
-        embeddings = _random_embeddings(batch=16, dim=dim)
-        logits = loss_fn.get_logits(embeddings)
-        assert logits.shape == (16, num_classes), (
-            f"Expected ({16}, {num_classes}), got {logits.shape}"
+    def test_create_metric_learning_loss_arcface_and_errors(self) -> None:
+        """ArcFace requires class and embedding dims; invalid names raise."""
+        assert isinstance(
+            create_metric_learning_loss("arcface", num_classes=4, embedding_dim=8),
+            ArcFaceLossWrapper,
         )
-
-
-# --------------------------------------------------------------------------- #
-# CLIPLoss                                                                     #
-# --------------------------------------------------------------------------- #
-
-class TestCLIPLoss:
-    """Bidirectional CLIP contrastive loss."""
-
-    @pytest.mark.unit
-    def test_default_init(self) -> None:
-        """CLIPLoss can be created with default reduction."""
-        assert CLIPLoss() is not None
-
-    @pytest.mark.unit
-    def test_forward_returns_scalar(self) -> None:
-        """forward() with square logit matrices returns a scalar tensor."""
-        loss_fn = CLIPLoss()
-        n = 8
-        logits_i = torch.randn(n, n)
-        logits_t = logits_i.T
-        result = loss_fn(logits_i, logits_t)
-        assert result.ndim == 0
-
-    @pytest.mark.unit
-    def test_perfect_diagonal_alignment_gives_low_loss(self) -> None:
-        """Very large diagonal logits (perfect alignment) give near-zero loss."""
-        loss_fn = CLIPLoss()
-        n = 8
-        # Each image matches only its paired text.
-        logits = torch.eye(n) * 100.0
-        result = loss_fn(logits, logits.T)
-        assert result.item() < 0.1, f"Expected low loss, got {result.item():.4f}"
-
-    @pytest.mark.unit
-    def test_loss_is_symmetric(self) -> None:
-        """Swapping logits_per_image and logits_per_text does not change the loss
-        when the matrices are transposed of each other."""
-        loss_fn = CLIPLoss()
-        n = 6
-        logits_i = torch.randn(n, n)
-        logits_t = logits_i.T
-        loss_a = loss_fn(logits_i, logits_t)
-        loss_b = loss_fn(logits_t, logits_i)
-        assert loss_a.item() == pytest.approx(loss_b.item(), abs=1e-5)
-
-
-# --------------------------------------------------------------------------- #
-# create_metric_learning_loss factory                                          #
-# --------------------------------------------------------------------------- #
-
-class TestCreateMetricLearningLoss:
-    """create_metric_learning_loss factory for all supported loss types."""
-
-    @pytest.mark.unit
-    @pytest.mark.parametrize("loss_type", [
-        "triplet", "contrastive", "ntxent", "multisimilarity", "clip",
-        # Aliases
-        "TripletLoss", "ContrastiveLoss", "NTXentLoss", "InfoNCE",
-    ])
-    def test_creates_nn_module(self, loss_type: str) -> None:
-        """Each supported loss type returns a torch.nn.Module."""
-        loss_fn = create_metric_learning_loss(loss_type)
-        assert isinstance(loss_fn, nn.Module)
-
-    @pytest.mark.unit
-    def test_creates_arcface_with_required_params(self) -> None:
-        """ArcFace can be created when num_classes and embedding_dim are given."""
-        loss_fn = create_metric_learning_loss(
-            "arcface", num_classes=10, embedding_dim=64
-        )
-        assert isinstance(loss_fn, nn.Module)
-
-    @pytest.mark.unit
-    def test_arcface_without_num_classes_raises(self) -> None:
-        """ArcFace without num_classes raises ValueError."""
         with pytest.raises(ValueError, match="num_classes"):
-            create_metric_learning_loss("arcface", embedding_dim=64)
-
-    @pytest.mark.unit
-    def test_arcface_without_embedding_dim_raises(self) -> None:
-        """ArcFace without embedding_dim raises ValueError."""
-        with pytest.raises(ValueError, match="embedding_dim"):
-            create_metric_learning_loss("arcface", num_classes=10)
-
-    @pytest.mark.unit
-    def test_unsupported_type_raises(self) -> None:
-        """An unsupported loss type string raises ValueError."""
+            create_metric_learning_loss("arcface", embedding_dim=8)
         with pytest.raises(ValueError, match="Unsupported loss type"):
-            create_metric_learning_loss("softmax_ce")
+            create_metric_learning_loss("unknown")
 
     @pytest.mark.unit
-    def test_custom_triplet_margin_forwarded(self) -> None:
-        """Extra kwargs are forwarded to the underlying loss wrapper."""
-        loss_fn = create_metric_learning_loss("triplet", margin=0.5)
-        assert isinstance(loss_fn, TripletLossWrapper)
-        assert loss_fn.margin == pytest.approx(0.5)
-
-
-# --------------------------------------------------------------------------- #
-# create_miner factory                                                         #
-# --------------------------------------------------------------------------- #
-
-class TestCreateMiner:
-    """create_miner factory for all supported miner types."""
-
-    @pytest.mark.unit
-    def test_all_returns_none(self) -> None:
-        """miner_type='all' returns None (use all pairs, no mining)."""
+    def test_create_miner_variants(self) -> None:
+        """Miner factory handles all supported modes and unknown fallback."""
         assert create_miner("all") is None
+        assert create_miner("hard") is not None
+        assert create_miner("semihard") is not None
+        assert create_miner("distance") is not None
+        assert create_miner("multisimilarity") is not None
+        assert create_miner("unknown") is None
+
+
+class TestMultiViewVisionModel:
+    """Verify ``MultiViewVisionModel`` using lightweight mocked backbones."""
 
     @pytest.mark.unit
-    @pytest.mark.parametrize("miner_type", ["hard", "semihard", "multisimilarity"])
-    def test_named_types_return_objects(self, miner_type: str) -> None:
-        """Supported miner types return a non-None object."""
-        miner = create_miner(miner_type)
-        assert miner is not None
+    @pytest.mark.parametrize(
+        ("model_name", "head_attr"),
+        [
+            ("resnet18", "fc"),
+            ("densenet121", "classifier"),
+            ("swin_t", "head"),
+        ],
+    )
+    def test_backbone_variants_and_dimension_extraction(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        synthetic_dataset_dict: dict[str, Any],
+        model_name: str,
+        head_attr: str,
+    ) -> None:
+        """Model initializes across backbone head attribute conventions."""
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda name, weights: DummyVisionBackbone(
+                feature_dim=8, head_attr=head_attr
+            ),
+        )
+        model = create_vision_model(
+            model_name=model_name,
+            dataset_dict=synthetic_dataset_dict,
+            device=torch.device("cpu"),
+            objective="metric_learning",
+        )
+        assert model.embedding_dim == 8
+        assert "MultiViewVisionModel" in str(model)
+        assert "MultiViewVisionModel" in repr(model)
 
     @pytest.mark.unit
-    def test_unknown_miner_falls_back_to_none(self) -> None:
-        """An unknown miner type falls back to None with a warning (no exception)."""
-        result = create_miner("random_hard_swapping")
-        assert result is None
+    def test_sequential_head_and_unknown_backbone_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        synthetic_dataset_dict: dict[str, Any],
+    ) -> None:
+        """Generic Sequential head is supported; unknown heads raise."""
 
+        class SeqBackbone(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.classifier = nn.Sequential(nn.Linear(6, 4))
 
-# --------------------------------------------------------------------------- #
-# MultiViewVisionModel API                                                     #
-# --------------------------------------------------------------------------- #
+        monkeypatch.setattr(tv_models, "get_model", lambda n, weights: SeqBackbone())
+        model = create_vision_model(
+            "custom_net", synthetic_dataset_dict, device=torch.device("cpu")
+        )
+        assert model.embedding_dim == 6
 
-class TestMultiViewVisionModelAPI:
-    """MultiViewVisionModel class-level API (no model instantiation)."""
+        class HeadlessBackbone(nn.Module):
+            pass
+
+        monkeypatch.setattr(
+            tv_models, "get_model", lambda n, weights: HeadlessBackbone()
+        )
+        with pytest.raises(VisionModelError, match="embedding dimension"):
+            create_vision_model(
+                "headless", synthetic_dataset_dict, device=torch.device("cpu")
+            )
+
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda n, weights: DummyVisionBackbone(feature_dim=8),
+        )
+        model_ok = create_vision_model(
+            "resnet18", synthetic_dataset_dict, device=torch.device("cpu")
+        )
+        model_ok.model = HeadlessBackbone()
+        with pytest.raises(VisionModelError, match="Could not replace"):
+            model_ok._replace_final_layer()
 
     @pytest.mark.unit
-    def test_class_exists(self) -> None:
-        """MultiViewVisionModel is importable and is a class."""
-        from inspect import isclass
-        assert isclass(MultiViewVisionModel)
+    def test_validation_and_init_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        synthetic_dataset_dict: dict[str, Any],
+    ) -> None:
+        """Invalid model names, objectives, and loader errors raise cleanly."""
+        with pytest.raises(ValueError, match="model_name"):
+            MultiViewVisionModel(
+                name="x",
+                model_name="",
+                device=torch.device("cpu"),
+                dataset_dict=synthetic_dataset_dict,
+            )
+
+        def fail_loader(name: str, weights: str) -> None:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(tv_models, "get_model", fail_loader)
+        with pytest.raises(VisionModelError, match="Failed to initialize"):
+            create_vision_model(
+                "resnet18", synthetic_dataset_dict, device=torch.device("cpu")
+            )
+
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda n, weights: DummyVisionBackbone(feature_dim=8),
+        )
+        with pytest.raises(ValueError, match="objective"):
+            create_vision_model(
+                "resnet18",
+                synthetic_dataset_dict,
+                device=torch.device("cpu"),
+                objective="invalid",
+            )
 
     @pytest.mark.unit
-    def test_is_nn_module_subclass(self) -> None:
-        """MultiViewVisionModel is a subclass of torch.nn.Module."""
-        assert issubclass(MultiViewVisionModel, nn.Module)
+    def test_classification_finetune_evaluate_and_checkpoint(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        synthetic_dataset_dict: dict[str, Any],
+        tmp_path: Path,
+    ) -> None:
+        """Classification mode supports finetune, evaluate, save, and load."""
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda n, weights: DummyVisionBackbone(feature_dim=8),
+        )
+        model = create_vision_model(
+            "resnet18",
+            synthetic_dataset_dict,
+            device=torch.device("cpu"),
+            objective="classification",
+        )
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        history = model.finetune(
+            criterion=nn.CrossEntropyLoss(),
+            optimizer=optimizer,
+            epochs=2,
+            warmup_epochs=1,
+            early_stopping={"patience": 1, "restore_best_weights": True},
+            save_best=True,
+            checkpoint_dir=tmp_path / "ckpts",
+            use_amp=True,
+            gradient_clip_value=1.0,
+        )
+        assert len(history["train_loss"]) >= 1
+
+        metrics = model.evaluate()
+        assert metrics["method"] == "classification"
+        assert "accuracy" in metrics
+
+        val_emb = model.extract_val_embeddings(apply_scaling=True)
+        test_emb = model.extract_test_embeddings(apply_scaling=False)
+        assert val_emb.shape == (8, 8)
+        assert test_emb.shape == (4, 8)
+
+        save_dir = tmp_path / "saved"
+        model.save_model(save_dir, epoch=1)
+        meta = model.load_model(save_dir)
+        assert meta["epoch"] == 1
+        model._save_checkpoint(tmp_path / "ckpts", epoch=0, accuracy=0.5)
+
+        val_emb_no_pbar = model.extract_embeddings(
+            model.val_loader, apply_scaling=False, show_progress=False
+        )
+        assert val_emb_no_pbar.shape == (8, 8)
+        assert model.get_model_info()["embedding_dim"] == 8
+
+        class BrokenLoader:
+            def __iter__(self) -> Any:
+                raise RuntimeError("broken")
+
+        with pytest.raises(VisionModelError, match="Failed to extract"):
+            model.extract_embeddings(BrokenLoader())
+
+        with pytest.raises(VisionModelError, match="No checkpoint"):
+            model.load_model(tmp_path / "missing")
 
     @pytest.mark.unit
-    @pytest.mark.parametrize("method_name", [
-        "forward",
-        "extract_embeddings",
-        "extract_val_embeddings",
-        "extract_test_embeddings",
-        "finetune",
-        "evaluate",
-        "save_model",
-        "load_model",
-        "get_model_info",
-        "__str__",
-        "__repr__",
-    ])
-    def test_required_methods_exist(self, method_name: str) -> None:
-        """Required public methods are defined on the class."""
-        assert hasattr(MultiViewVisionModel, method_name), (
-            f"MultiViewVisionModel missing method: {method_name}"
+    def test_metric_learning_finetune_and_evaluate(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        synthetic_dataset_dict: dict[str, Any],
+    ) -> None:
+        """Metric-learning mode supports finetune and cosine/euclidean evaluation."""
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda n, weights: DummyVisionBackbone(feature_dim=8),
+        )
+        model = create_vision_model(
+            "resnet18",
+            synthetic_dataset_dict,
+            device=torch.device("cpu"),
+            objective="metric_learning",
+        )
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        history = model.finetune(
+            criterion=ContrastiveLossWrapper(),
+            optimizer=optimizer,
+            epochs=1,
+            warmup_epochs=0,
+            use_amp=False,
+        )
+        assert len(history["val_loss"]) == 1
+
+        cosine_eval = model.evaluate(distance_metric="cosine", k_values=(1, 3, 5))
+        euclid_eval = model.evaluate(distance_metric="euclidean", k_values=(1, 3))
+        assert cosine_eval["method"] == "metric_learning_inference"
+        assert euclid_eval["distance_metric"] == "euclidean"
+
+        with pytest.raises(ValueError, match="Unsupported distance"):
+            model.evaluate(distance_metric="chebyshev")
+
+
+class TestMultiViewCLIPModel:
+    """Verify ``MultiViewCLIPModel`` using lightweight mocked CLIP components."""
+
+    @pytest.mark.unit
+    def test_clip_init_errors(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        synthetic_dataset_dict: dict[str, Any],
+    ) -> None:
+        """Invalid model key or load failure raises expected errors."""
+        with pytest.raises(ValueError, match="model_name"):
+            create_clip_model("invalid-clip", synthetic_dataset_dict)
+
+        def fail_pretrained(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("offline")
+
+        monkeypatch.setattr(CLIPModel, "from_pretrained", fail_pretrained)
+        with pytest.raises(CLIPModelError, match="Failed to initialize"):
+            create_clip_model("clip-vit-base-patch32", synthetic_dataset_dict)
+
+    @pytest.mark.unit
+    def test_clip_embeddings_freezing_finetune_eval_and_checkpoint(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        synthetic_dataset_dict: dict[str, Any],
+        dummy_clip_components: tuple[DummyCLIPBackbone, DummyCLIPProcessor],
+        tmp_path: Path,
+    ) -> None:
+        """Exercise full CLIP lifecycle without downloading HuggingFace weights."""
+        backbone, processor = dummy_clip_components
+        monkeypatch.setattr(
+            CLIPModel, "from_pretrained", lambda *args, **kwargs: backbone
+        )
+        monkeypatch.setattr(
+            CLIPProcessor, "from_pretrained", lambda *args, **kwargs: processor
         )
 
-    @pytest.mark.unit
-    def test_vision_model_error_is_exception(self) -> None:
-        """VisionModelError is a proper Exception subclass."""
-        assert issubclass(VisionModelError, Exception)
-
-    @pytest.mark.unit
-    def test_vision_model_error_can_be_raised(self) -> None:
-        """VisionModelError can be raised and caught."""
-        with pytest.raises(VisionModelError):
-            raise VisionModelError("test error")
-
-
-# --------------------------------------------------------------------------- #
-# MultiViewCLIPModel API                                                       #
-# --------------------------------------------------------------------------- #
-
-class TestMultiViewCLIPModelAPI:
-    """MultiViewCLIPModel class-level API (no model instantiation)."""
-
-    @pytest.mark.unit
-    def test_class_exists(self) -> None:
-        """MultiViewCLIPModel is importable and is a class."""
-        from inspect import isclass
-        assert isclass(MultiViewCLIPModel)
-
-    @pytest.mark.unit
-    def test_is_nn_module_subclass(self) -> None:
-        """MultiViewCLIPModel is a subclass of torch.nn.Module."""
-        assert issubclass(MultiViewCLIPModel, nn.Module)
-
-    @pytest.mark.unit
-    @pytest.mark.parametrize("method_name", [
-        "freeze_all",
-        "unfreeze_text_encoder",
-        "unfreeze_projection_layers",
-        "unfreeze_vision_final_layers",
-        "finetune_phase",
-        "extract_embeddings",
-        "extract_val_embeddings",
-        "extract_test_embeddings",
-        "extract_image_embeddings",
-        "extract_text_embeddings",
-        "extract_joint_embeddings",
-        "evaluate",
-        "save_model",
-        "load_model",
-        "get_trainable_params_count",
-        "get_model_info",
-        "__str__",
-        "__repr__",
-    ])
-    def test_required_methods_exist(self, method_name: str) -> None:
-        """All documented public methods are present on the class."""
-        assert hasattr(MultiViewCLIPModel, method_name), (
-            f"MultiViewCLIPModel missing method: {method_name}"
+        model = create_clip_model(
+            "clip-vit-base-patch32",
+            synthetic_dataset_dict,
+            device=torch.device("cpu"),
         )
+        assert "MultiViewCLIPModel" in str(model)
+        assert "MultiViewCLIPModel" in repr(model)
+
+        assert model.extract_val_embeddings().shape == (8, 16)
+        assert model.extract_test_embeddings().shape == (4, 16)
+
+        model.unfreeze_text_encoder(num_layers=-1)
+        assert model.get_trainable_params_count()["trainable"] > 0
+        model.unfreeze_text_encoder(num_layers=1)
+        model.unfreeze_vision_final_layers(num_layers=-1)
+        model.unfreeze_vision_final_layers(num_layers=1)
+
+        optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        history = model.finetune_phase(
+            phase="text",
+            optimizer=optimizer,
+            epochs=2,
+            warmup_steps=1,
+            early_stopping={"patience": 1, "restore_best_weights": True},
+            save_best=True,
+            checkpoint_dir=tmp_path / "clip_ckpts",
+            use_amp=True,
+        )
+        assert len(history["train_loss"]) >= 1
+
+        model.finetune_phase("vision", optimizer, epochs=1, warmup_steps=0)
+        with pytest.raises(ValueError, match="Unsupported phase"):
+            model.finetune_phase("invalid", optimizer)
+
+        metrics = model.evaluate()
+        assert "recall@1" in metrics
+
+        ckpt_path = tmp_path / "clip.pth"
+        model.save_model(ckpt_path, epoch=2)
+        loaded = model.load_model(ckpt_path)
+        assert loaded["epoch"] == 2
+
+        with pytest.raises(FileNotFoundError):
+            model.load_model(tmp_path / "missing.pth")
 
     @pytest.mark.unit
-    def test_clip_model_error_is_exception(self) -> None:
-        """CLIPModelError is a proper Exception subclass."""
-        assert issubclass(CLIPModelError, Exception)
-
-    @pytest.mark.unit
-    def test_clip_model_error_can_be_raised(self) -> None:
-        """CLIPModelError can be raised and caught."""
-        with pytest.raises(CLIPModelError):
-            raise CLIPModelError("test error")
-
-    @pytest.mark.unit
-    def test_clip_configs_dict_accessible(self) -> None:
-        """CLIP_CONFIGS constant is accessible and non-empty."""
-        from src.defaults import CLIP_CONFIGS
-        assert isinstance(CLIP_CONFIGS, dict)
-        assert len(CLIP_CONFIGS) > 0
-
-    @pytest.mark.unit
-    def test_clip_configs_entries_have_required_keys(self) -> None:
-        """Every entry in CLIP_CONFIGS has a 'model_name' key."""
-        from src.defaults import CLIP_CONFIGS
-        for name, cfg in CLIP_CONFIGS.items():
-            assert "model_name" in cfg, f"Missing 'model_name' for {name}"
-            assert isinstance(cfg["model_name"], str)
-            assert len(cfg["model_name"]) > 0
-
-
-# --------------------------------------------------------------------------- #
-# create_vision_model factory                                                  #
-# --------------------------------------------------------------------------- #
-
-class TestCreateVisionModelAPI:
-    """create_vision_model factory — callable / signature checks only.
-
-    Actual instantiation downloads pretrained torchvision weights and is
-    therefore excluded from the unit-test suite.
-    """
-
-    @pytest.mark.unit
-    def test_factory_is_callable(self) -> None:
-        """create_vision_model is a callable."""
-        assert callable(create_vision_model)
-
-    @pytest.mark.unit
-    def test_factory_in_models_package(self) -> None:
-        """create_vision_model is accessible from src.models."""
-        import src.models as pkg
-        assert hasattr(pkg, "create_vision_model")
-
-    @pytest.mark.unit
-    def test_factory_accepts_model_name_param(self) -> None:
-        """create_vision_model signature includes a 'model_name' parameter."""
-        import inspect
-        sig = inspect.signature(create_vision_model)
-        assert "model_name" in sig.parameters
-
-
-# --------------------------------------------------------------------------- #
-# create_clip_model factory                                                    #
-# --------------------------------------------------------------------------- #
-
-class TestCreateCLIPModelAPI:
-    """create_clip_model factory — callable / signature checks only.
-
-    Actual instantiation downloads HuggingFace CLIP weights and is therefore
-    excluded from the unit-test suite.
-    """
-
-    @pytest.mark.unit
-    def test_factory_is_callable(self) -> None:
-        """create_clip_model is a callable."""
-        assert callable(create_clip_model)
-
-    @pytest.mark.unit
-    def test_factory_in_models_package(self) -> None:
-        """create_clip_model is accessible from src.models."""
-        import src.models as pkg
-        assert hasattr(pkg, "create_clip_model")
-
-    @pytest.mark.unit
-    def test_factory_accepts_model_name_param(self) -> None:
-        """create_clip_model signature includes a 'model_name' parameter."""
-        import inspect
-        sig = inspect.signature(create_clip_model)
-        assert "model_name" in sig.parameters
-
-
-# --------------------------------------------------------------------------- #
-# src.models package exports                                                   #
-# --------------------------------------------------------------------------- #
-
-class TestModelsPackageExports:
-    """All public symbols in src.models.__all__ are accessible from the package."""
-
-    @pytest.mark.unit
-    @pytest.mark.parametrize("symbol", [
-        "MultiViewVisionModel",
-        "MultiViewCLIPModel",
-        "TripletLossWrapper",
-        "ContrastiveLossWrapper",
-        "ArcFaceLossWrapper",
-        "NTXentLossWrapper",
-        "MultiSimilarityLossWrapper",
-        "CLIPLoss",
-        "VisionModelError",
-        "CLIPModelError",
-        "create_vision_model",
-        "create_clip_model",
-        "create_metric_learning_loss",
-        "create_miner",
-    ])
-    def test_symbol_accessible(self, symbol: str) -> None:
-        """Each exported symbol is accessible as an attribute of src.models."""
-        import src.models as pkg
-        assert hasattr(pkg, symbol), f"src.models missing export: {symbol}"
+    @pytest.mark.parametrize(
+        "symbol",
+        [
+            "MultiViewVisionModel",
+            "MultiViewCLIPModel",
+            "TripletLossWrapper",
+            "ContrastiveLossWrapper",
+            "ArcFaceLossWrapper",
+            "NTXentLossWrapper",
+            "MultiSimilarityLossWrapper",
+            "CLIPLoss",
+            "VisionModelError",
+            "CLIPModelError",
+            "create_vision_model",
+            "create_clip_model",
+            "create_metric_learning_loss",
+            "create_miner",
+        ],
+    )
+    def test_package_exports(self, symbol: str) -> None:
+        """All public symbols are exported from ``src.models``."""
+        assert hasattr(models_pkg, symbol)

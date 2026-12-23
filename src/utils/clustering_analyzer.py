@@ -1,0 +1,660 @@
+"""Clustering analysis utilities for embedding data.
+
+Provides DBSCAN, HDBSCAN, OPTICS, and Agglomerative clustering with automatic
+Optuna-based hyperparameter optimization.
+"""
+
+from __future__ import annotations
+
+import gc
+import logging
+import multiprocessing as mp
+import warnings
+from typing import Any
+
+import hdbscan
+import numpy as np
+import optuna
+import pandas as pd
+from numba import jit
+from sklearn.cluster import DBSCAN, OPTICS, AgglomerativeClustering
+from sklearn.metrics import (
+    adjusted_rand_score,
+    calinski_harabasz_score,
+    davies_bouldin_score,
+    normalized_mutual_info_score,
+    silhouette_score,
+)
+from sklearn.neighbors import NearestNeighbors
+
+from .io_utils import to_numpy
+
+__all__ = ["ClusteringAnalyzer", "fast_purity_calculation"]
+
+warnings.filterwarnings("ignore")
+logging.getLogger(__name__).addHandler(logging.NullHandler())
+
+
+@jit(nopython=True)
+def fast_purity_calculation(
+    cluster_labels: np.ndarray,
+    true_labels: np.ndarray,
+) -> float:
+    """Compute clustering purity using Numba acceleration.
+
+    Args:
+        cluster_labels: Cluster assignments (noise labeled ``-1`` is ignored).
+        true_labels: Ground-truth class labels.
+
+    Returns:
+        Purity score in ``[0, 1]``.
+    """
+    cluster_labels = cluster_labels.astype(np.int32)
+    true_labels = true_labels.astype(np.int32)
+
+    unique_clusters = np.unique(cluster_labels)
+    total_samples = len(cluster_labels)
+    correct_assignments = 0
+
+    for cluster_id in unique_clusters:
+        if cluster_id == -1:
+            continue
+
+        mask = cluster_labels == cluster_id
+        cluster_true_labels = true_labels[mask]
+
+        if len(cluster_true_labels) > 0:
+            unique_true = np.unique(cluster_true_labels)
+            max_count = 0
+            for val in unique_true:
+                count = int(np.sum(cluster_true_labels == val))
+                if count > max_count:
+                    max_count = count
+            correct_assignments += max_count
+
+    return float(correct_assignments / total_samples)
+
+
+class ClusteringAnalyzer:
+    """Clustering analyzer optimized for embedding data.
+
+    Attributes:
+        embeddings: Embedding array of shape ``(N, D)``.
+        true_labels: Ground-truth label array of shape ``(N,)``.
+        seed: Random seed for reproducibility.
+        optimizer_trials: Number of Optuna trials per method.
+        available_methods: Supported clustering method names.
+        n_jobs: Number of worker processes.
+        n_true_clusters: Number of unique ground-truth classes.
+        results: Mapping from method name to cluster labels.
+        best_params: Mapping from method name to best Optuna parameters.
+        cluster_labels: Alias storing computed cluster labels per method.
+    """
+
+    def __init__(
+        self,
+        embeddings: Any,
+        true_labels: Any,
+        seed: int = 3,
+        optimizer_trials: int = 50,
+        available_methods: list[str] | None = None,
+        n_jobs: int = -1,
+    ) -> None:
+        """Initialize the clustering analyzer.
+
+        Args:
+            embeddings: Embedding tensor or array to cluster.
+            true_labels: Ground-truth labels tensor or array.
+            seed: Random seed for reproducibility.
+            optimizer_trials: Number of Optuna trials per method.
+            available_methods: Methods to expose.
+            n_jobs: CPU cores for parallelism (``-1`` uses all minus one).
+        """
+        if available_methods is None:
+            available_methods = ["dbscan", "hdbscan", "optics", "agglomerative"]
+
+        self.embeddings = to_numpy(embeddings, np.float32)
+        self.true_labels = to_numpy(true_labels, np.int32)
+        self.seed = seed
+        self.optimizer_trials = optimizer_trials
+        self.available_methods = available_methods
+        self.n_jobs = n_jobs if n_jobs != -1 else max(1, mp.cpu_count() - 1)
+        self.n_true_clusters = len(np.unique(self.true_labels))
+
+        self.results: dict[str, np.ndarray] = {}
+        self.best_params: dict[str, dict[str, Any]] = {}
+        self.cluster_labels: dict[str, np.ndarray] = {}
+
+        logging.info(
+            f"ClusteringAnalyzer initialized: {len(self.embeddings)} samples, "
+            f"{self.n_true_clusters} ground-truth clusters"
+        )
+
+    def _get_dbscan_params_range(self) -> dict[str, tuple[Any, Any]]:
+        """Estimate DBSCAN search range from k-distance statistics.
+
+        Returns:
+            Dictionary with ``eps`` and ``min_samples`` ranges.
+        """
+        n_samples = self.embeddings.shape[0]
+        k = max(2, min(20, max(2, n_samples // 100)))
+        neighbors = NearestNeighbors(n_neighbors=k, n_jobs=self.n_jobs)
+        neighbors.fit(self.embeddings)
+        distances, _ = neighbors.kneighbors(self.embeddings)
+        k_distances = np.sort(distances[:, k - 1])
+
+        eps_min = float(max(0.001, np.percentile(k_distances, 5)))
+        eps_max = float(min(20.0, np.percentile(k_distances, 95)))
+        if eps_max - eps_min < 1.0:
+            eps_max = eps_min + 2.0
+
+        min_samples_max = max(5, n_samples // 30)
+        return {
+            "eps": (eps_min, eps_max),
+            "min_samples": (1, min_samples_max),
+        }
+
+    def _get_hdbscan_params_range(self) -> dict[str, Any]:
+        """Return heuristic hyperparameter ranges for HDBSCAN.
+
+        Returns:
+            Dictionary of HDBSCAN search ranges.
+        """
+        n_samples = self.embeddings.shape[0]
+        max_cluster_size = max(2, min(20, n_samples // 30))
+        return {
+            "min_cluster_size": (2, max_cluster_size),
+            "min_samples": (1, 15),
+            "cluster_selection_epsilon": (0.0, 1.0),
+            "cluster_selection_method": ["eom", "leaf"],
+        }
+
+    def _get_optics_params_range(self) -> dict[str, tuple[Any, Any]]:
+        """Return heuristic hyperparameter ranges for OPTICS.
+
+        Returns:
+            Dictionary of OPTICS search ranges.
+        """
+        n_samples = self.embeddings.shape[0]
+        max_samples = max(3, n_samples // 30)
+        min_cluster_size = max(2, n_samples // 250)
+        max_cluster_size = max(min_cluster_size, min(100, n_samples // 15))
+        return {
+            "min_samples": (2, max_samples),
+            "xi": (0.005, 0.15),
+            "min_cluster_size": (min_cluster_size, max_cluster_size),
+        }
+
+    def _get_agglomerative_params_range(self) -> dict[str, Any]:
+        """Return default hyperparameter ranges for agglomerative clustering.
+
+        Returns:
+            Dictionary of agglomerative clustering search ranges.
+        """
+        return {
+            "distance_threshold": (1.0, 50.0),
+            "linkage": ["ward", "complete", "average", "single"],
+        }
+
+    def _create_clusterer(self, method: str, params: dict[str, Any]) -> Any:
+        """Instantiate the clusterer for ``method`` with ``params``.
+
+        Args:
+            method: Algorithm name.
+            params: Hyperparameter dictionary.
+
+        Returns:
+            Configured clusterer instance.
+
+        Raises:
+            ValueError: If ``method`` is unknown.
+        """
+        if method == "dbscan":
+            return DBSCAN(n_jobs=self.n_jobs, **params)
+        if method == "hdbscan":
+            return hdbscan.HDBSCAN(**params, core_dist_n_jobs=self.n_jobs)
+        if method == "optics":
+            return OPTICS(n_jobs=self.n_jobs, **params)
+        if method == "agglomerative":
+            agg_params = params.copy()
+            if (
+                "distance_threshold" in agg_params
+                and agg_params["distance_threshold"] is not None
+            ):
+                agg_params["n_clusters"] = None
+            return AgglomerativeClustering(**agg_params)
+        raise ValueError(f"Unknown method: {method}")
+
+    def _optimize_parameters(self, method: str) -> dict[str, Any]:
+        """Optimize hyperparameters for ``method`` using Optuna.
+
+        Args:
+            method: Clustering method name.
+
+        Returns:
+            Best hyperparameter dictionary found by Optuna.
+        """
+
+        def objective(trial: Any) -> float:
+            try:
+                if method == "dbscan":
+                    db_ranges = self._get_dbscan_params_range()
+                    params: dict[str, Any] = {
+                        "eps": trial.suggest_float("eps", *db_ranges["eps"]),
+                        "min_samples": trial.suggest_int(
+                            "min_samples", *db_ranges["min_samples"]
+                        ),
+                    }
+                elif method == "hdbscan":
+                    hdb_ranges = self._get_hdbscan_params_range()
+                    params = {
+                        "min_cluster_size": trial.suggest_int(
+                            "min_cluster_size", *hdb_ranges["min_cluster_size"]
+                        ),
+                        "min_samples": trial.suggest_int(
+                            "min_samples", *hdb_ranges["min_samples"]
+                        ),
+                        "cluster_selection_epsilon": trial.suggest_float(
+                            "cluster_selection_epsilon",
+                            *hdb_ranges["cluster_selection_epsilon"],
+                        ),
+                        "cluster_selection_method": trial.suggest_categorical(
+                            "cluster_selection_method",
+                            hdb_ranges["cluster_selection_method"],
+                        ),
+                    }
+                elif method == "optics":
+                    opt_ranges = self._get_optics_params_range()
+                    params = {
+                        "min_samples": trial.suggest_int(
+                            "min_samples", *opt_ranges["min_samples"]
+                        ),
+                        "xi": trial.suggest_float("xi", *opt_ranges["xi"]),
+                        "min_cluster_size": trial.suggest_int(
+                            "min_cluster_size", *opt_ranges["min_cluster_size"]
+                        ),
+                    }
+                elif method == "agglomerative":
+                    agg_ranges = self._get_agglomerative_params_range()
+                    linkage = trial.suggest_categorical(
+                        "linkage", agg_ranges["linkage"]
+                    )
+                    distance_threshold = trial.suggest_float(
+                        "distance_threshold",
+                        *agg_ranges["distance_threshold"],
+                    )
+                    params = {
+                        "distance_threshold": distance_threshold,
+                        "linkage": linkage,
+                        "n_clusters": None,
+                    }
+                else:
+                    raise ValueError(f"Unknown method: {method}")
+
+                clusterer = self._create_clusterer(method, params)
+                cluster_labels = clusterer.fit_predict(self.embeddings)
+
+                unique_labels = np.unique(cluster_labels)
+                n_clusters = len(unique_labels[unique_labels != -1])
+                n_samples = len(self.embeddings)
+
+                if n_clusters < 2 or n_clusters > n_samples * 0.6:
+                    return -1.0
+
+                if method in ("dbscan", "hdbscan"):
+                    n_noise = int(np.sum(cluster_labels == -1))
+                    if n_noise > n_samples * 0.4:
+                        return -1.0
+
+                valid_mask = cluster_labels != -1
+                if int(np.sum(valid_mask)) < max(10, n_samples * 0.1):
+                    return -1.0
+
+                try:
+                    valid_embeddings = self.embeddings[valid_mask]
+                    valid_cluster_labels = cluster_labels[valid_mask]
+                    valid_true_labels = self.true_labels[valid_mask]
+
+                    silhouette = silhouette_score(
+                        valid_embeddings, valid_cluster_labels
+                    )
+                    calinski_harabasz = calinski_harabasz_score(
+                        valid_embeddings, valid_cluster_labels
+                    )
+                    ari = adjusted_rand_score(valid_true_labels, valid_cluster_labels)
+                    nmi = normalized_mutual_info_score(
+                        valid_true_labels, valid_cluster_labels
+                    )
+
+                    combined_score = (
+                        0.35 * ((silhouette + 1) / 2)
+                        + 0.25 * min(1.0, calinski_harabasz / 1000)
+                        + 0.25 * max(0.0, ari)
+                        + 0.15 * nmi
+                    )
+                    return float(combined_score)
+                except Exception as metric_error:
+                    logging.debug(f"Metrics calculation failed: {metric_error}")
+                    return -1.0
+                finally:
+                    del clusterer
+                    gc.collect()
+
+            except Exception as exc:
+                logging.warning(f"Trial failed for {method}: {exc}")
+                return -1.0
+
+        sampler = optuna.samplers.TPESampler(
+            seed=self.seed,
+            n_startup_trials=max(15, self.optimizer_trials // 4),
+            multivariate=True,
+            constant_liar=True,
+            n_ei_candidates=32,
+        )
+        study = optuna.create_study(
+            direction="maximize",
+            sampler=sampler,
+            pruner=optuna.pruners.MedianPruner(
+                n_startup_trials=10,
+                n_warmup_steps=15,
+            ),
+        )
+
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                study.optimize(
+                    objective,
+                    n_trials=self.optimizer_trials,
+                    show_progress_bar=False,
+                    n_jobs=1,
+                    catch=(Exception,),
+                )
+        except KeyboardInterrupt:
+            logging.info(f"Optimization for {method} interrupted by user")
+        except Exception as opt_error:
+            logging.error(f"Optimization error for {method}: {opt_error}")
+            return {}
+
+        if study.best_value > 0:
+            logging.info(
+                f"{method.upper()} optimization: Best score {study.best_value:.4f}"
+            )
+            logging.info(f"Best parameters: {study.best_params}")
+            return dict(study.best_params)
+
+        logging.warning(f"No valid parameters found for {method}.")
+        return {}
+
+    def cluster(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+    ) -> np.ndarray:
+        """Cluster embeddings using ``method``.
+
+        Args:
+            method: Clustering algorithm name.
+            params: Optional explicit hyperparameters. When ``None``, Optuna
+                optimizes them automatically.
+
+        Returns:
+            Integer array of cluster labels (``-1`` denotes noise).
+
+        Raises:
+            ValueError: If Optuna fails to find valid parameters.
+        """
+        if params is None:
+            logging.info(f"Optimizing parameters for {method.upper()}...")
+            params = self._optimize_parameters(method)
+            if not params:
+                raise ValueError(f"Could not find valid parameters for {method}")
+            self.best_params[method] = params
+
+        clusterer = self._create_clusterer(method, params)
+        labels: np.ndarray = clusterer.fit_predict(self.embeddings)
+        del clusterer
+        gc.collect()
+        return labels
+
+    def cluster_all(
+        self,
+        methods: list[str] | None = None,
+    ) -> dict[str, np.ndarray]:
+        """Apply clustering for all specified methods.
+
+        Args:
+            methods: Methods to run; defaults to ``self.available_methods``.
+
+        Returns:
+            Mapping from method name to cluster label array.
+        """
+        target_methods = self.available_methods if methods is None else methods
+        results: dict[str, np.ndarray] = {}
+
+        for method in target_methods:
+            logging.info(f"Processing {method.upper()}...")
+            try:
+                labels = self.cluster(method)
+                results[method] = labels
+                self.cluster_labels[method] = labels
+
+                metrics = self.evaluate_clustering(labels, method)
+                logging.info(
+                    f"{method.upper()} - Clusters: {len(np.unique(labels))}, "
+                    f"Silhouette: {metrics['silhouette_score']:.4f}, "
+                    f"ARI: {metrics['adjusted_rand_score']:.4f}"
+                )
+                gc.collect()
+            except Exception as exc:
+                logging.info(f"Failed to process {method}: {exc}")
+                continue
+
+        self.results = results
+        return results
+
+    def evaluate_clustering(
+        self,
+        cluster_labels: np.ndarray,
+        method_name: str = "",
+    ) -> dict[str, float]:
+        """Evaluate clustering quality using multiple internal and external metrics.
+
+        Args:
+            cluster_labels: Cluster assignments to evaluate.
+            method_name: Method name used in warning logs.
+
+        Returns:
+            Dictionary mapping metric names to scalar scores.
+        """
+        cluster_labels = cluster_labels.astype(np.int32)
+        valid_mask = cluster_labels != -1
+        n_valid = int(np.sum(valid_mask))
+
+        if n_valid < 2:
+            return {
+                "silhouette_score": -1.0,
+                "adjusted_rand_score": -1.0,
+                "normalized_mutual_info": -1.0,
+                "calinski_harabasz_score": -1.0,
+                "davies_bouldin_score": float("inf"),
+                "n_clusters": 1,
+                "n_noise_points": len(self.true_labels) - n_valid,
+                "purity": 0.0,
+            }
+
+        valid_embeddings = self.embeddings[valid_mask].astype(np.float64)
+        valid_cluster_labels = cluster_labels[valid_mask]
+        valid_true_labels = self.true_labels[valid_mask]
+        n_clusters = len(np.unique(valid_cluster_labels))
+
+        metrics: dict[str, float] = {}
+        if n_clusters > 1:
+            try:
+                metrics["silhouette_score"] = float(
+                    silhouette_score(valid_embeddings, valid_cluster_labels)
+                )
+            except Exception as exc:
+                logging.warning(
+                    f"Silhouette score calculation failed for {method_name}: {exc}"
+                )
+                metrics["silhouette_score"] = -1.0
+            try:
+                metrics["calinski_harabasz_score"] = float(
+                    calinski_harabasz_score(valid_embeddings, valid_cluster_labels)
+                )
+            except Exception as exc:
+                logging.warning(
+                    f"Calinski Harabasz calculation failed for {method_name}: {exc}"
+                )
+                metrics["calinski_harabasz_score"] = -1.0
+            try:
+                metrics["davies_bouldin_score"] = float(
+                    davies_bouldin_score(valid_embeddings, valid_cluster_labels)
+                )
+            except Exception as exc:
+                logging.warning(
+                    f"Davies Bouldin calculation failed for {method_name}: {exc}"
+                )
+                metrics["davies_bouldin_score"] = float("inf")
+        else:
+            metrics["silhouette_score"] = -1.0
+            metrics["calinski_harabasz_score"] = -1.0
+            metrics["davies_bouldin_score"] = float("inf")
+
+        try:
+            metrics["adjusted_rand_score"] = float(
+                adjusted_rand_score(valid_true_labels, valid_cluster_labels)
+            )
+        except Exception as exc:
+            logging.warning(
+                f"Adjusted rand score calculation failed for {method_name}: {exc}"
+            )
+            metrics["adjusted_rand_score"] = -1.0
+        try:
+            metrics["normalized_mutual_info"] = float(
+                normalized_mutual_info_score(valid_true_labels, valid_cluster_labels)
+            )
+        except Exception as exc:
+            logging.warning(
+                f"Normalized mutual info calculation failed for {method_name}: {exc}"
+            )
+            metrics["normalized_mutual_info"] = -1.0
+        try:
+            metrics["purity"] = fast_purity_calculation(
+                cluster_labels, self.true_labels
+            )
+        except Exception as exc:
+            logging.warning(f"Purity calculation failed for {method_name}: {exc}")
+            metrics["purity"] = 0.0
+
+        metrics["n_clusters"] = float(n_clusters)
+        metrics["n_noise_points"] = float(len(self.true_labels) - n_valid)
+        return metrics
+
+    def compare_methods(self, methods: list[str] | None = None) -> pd.DataFrame:
+        """Compare available clustering methods across multiple metrics.
+
+        Args:
+            methods: Methods to run if results are not yet populated.
+
+        Returns:
+            DataFrame with one row per method and one column per metric.
+        """
+        if not self.results:
+            self.cluster_all(methods)
+
+        comparison_data: list[dict[str, Any]] = []
+        for method, labels in self.results.items():
+            metrics = self.evaluate_clustering(labels, method)
+            row_data: dict[str, Any] = {"method": method, **metrics}
+            comparison_data.append(row_data)
+
+        comparison_df = pd.DataFrame(comparison_data)
+        metrics_to_rank = [
+            "silhouette_score",
+            "adjusted_rand_score",
+            "normalized_mutual_info",
+            "calinski_harabasz_score",
+            "purity",
+        ]
+        for metric in metrics_to_rank:
+            if not comparison_df.empty and metric in comparison_df.columns:
+                best_idx = comparison_df[metric].idxmax()
+                best_method = comparison_df.loc[best_idx, "method"]
+                best_value = comparison_df.loc[best_idx, metric]
+                logging.info(
+                    f"{metric:25}: {str(best_method).upper():15} ({best_value:.4f})"
+                )
+
+        return comparison_df
+
+    def get_best_result(
+        self,
+        metric: str = "adjusted_rand_score",
+    ) -> tuple[str, np.ndarray]:
+        """Return the best clustering result for the specified metric.
+
+        Args:
+            metric: Metric name used to rank methods.
+
+        Returns:
+            Tuple of ``(best_method_name, cluster_label_array)``.
+
+        Raises:
+            ValueError: If no results are available yet.
+        """
+        if not self.results:
+            raise ValueError("No results available. Run cluster_all() first.")
+
+        minimize = metric == "davies_bouldin_score"
+        best_score = float("inf") if minimize else -float("inf")
+        best_method = next(iter(self.results))
+
+        for method, labels in self.results.items():
+            score = self.evaluate_clustering(labels)[metric]
+            if (minimize and score < best_score) or (
+                not minimize and score > best_score
+            ):
+                best_score = score
+                best_method = method
+
+        return best_method, self.results[best_method]
+
+    def get_cluster_summary(self, method: str) -> pd.DataFrame:
+        """Return per-cluster statistics for a given clustering result.
+
+        Args:
+            method: Clustering method name to summarize.
+
+        Returns:
+            DataFrame sorted by ``cluster_id``.
+
+        Raises:
+            ValueError: If ``method`` is not present in ``self.results``.
+        """
+        if method not in self.results:
+            raise ValueError(
+                f"Method {method} not found. Available: {list(self.results.keys())}"
+            )
+
+        labels = self.results[method]
+        summary_data = []
+        for cluster_id in np.unique(labels):
+            mask = labels == cluster_id
+            cluster_true_labels = self.true_labels[mask]
+            if len(cluster_true_labels) == 0:
+                continue
+
+            true_label_counts = pd.Series(cluster_true_labels).value_counts()
+            summary_data.append(
+                {
+                    "cluster_id": int(cluster_id),
+                    "size": int(np.sum(mask)),
+                    "most_common_true_label": int(true_label_counts.index[0]),
+                    "purity": float(true_label_counts.iloc[0] / np.sum(mask)),
+                    "n_unique_true_labels": int(len(true_label_counts)),
+                }
+            )
+
+        return pd.DataFrame(summary_data).sort_values("cluster_id")
