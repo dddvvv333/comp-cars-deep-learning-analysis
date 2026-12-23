@@ -135,3 +135,63 @@ class TestSubmitVertexJobCli:
             "n1-standard-4"
         )
         assert loaded["scheduling"]["strategy"] == "SPOT"
+
+
+class TestSubmitVertexPipeline:
+    """Tests for 2-step Vertex AI Pipeline IR spec generation."""
+
+    def test_build_vertex_pipeline_spec_and_cli_dry_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Chains stage1-finetuning -> stage2-embeddings and writes IR YAML."""
+        from scripts.cloud.submit_vertex_pipeline import (
+            build_vertex_pipeline_spec,
+        )
+        from scripts.cloud.submit_vertex_pipeline import (
+            main as pipeline_main,
+        )
+
+        spec = build_vertex_pipeline_spec(
+            pipeline_name="cc-pipe",
+            gpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-gpu:3.0.0",
+            cpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-cpu:3.0.0",
+            data_bucket="data-bkt",
+            artifacts_bucket="art-bkt",
+            experiment_name="clip_demo",
+            tensorboard="projects/p/locations/us-central1/tensorboards/1",
+        )
+        assert spec["schemaVersion"] == "2.1.0"
+        tasks = spec["root"]["dag"]["tasks"]
+        assert tasks["stage2-embeddings"]["dependentTasks"] == ["stage1-finetuning"]
+        executors = spec["deploymentSpec"]["executors"]
+        assert "--save-dir" in executors["exec-stage1-finetuning"]["container"]["args"]
+        assert (
+            "/gcs/art-bkt/results/clip_demo"
+            in executors["exec-stage2-embeddings"]["container"]["args"]
+        )
+
+        mock_run = MagicMock()
+        monkeypatch.setattr(
+            "scripts.cloud.submit_vertex_pipeline.subprocess.run", mock_run
+        )
+        out_path = tmp_path / "pipeline.yaml"
+        rc = pipeline_main(
+            [
+                "--project",
+                "p",
+                "--gpu-image-uri",
+                "g",
+                "--cpu-image-uri",
+                "c",
+                "--data-bucket",
+                "d",
+                "--artifacts-bucket",
+                "a",
+                "--output-spec",
+                str(out_path),
+                "--dry-run",
+            ]
+        )
+        assert rc == 0
+        mock_run.assert_not_called()
+        assert out_path.exists()

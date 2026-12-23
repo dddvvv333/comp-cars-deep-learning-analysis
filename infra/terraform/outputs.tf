@@ -96,8 +96,8 @@ output "submit_vertex_job_hints" {
     data_bucket      = module.storage.data_bucket_name
     artifacts_bucket = module.storage.artifacts_bucket_name
     service_account  = module.iam.workload_sa_email
-    gpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-gpu:2.4.0"
-    cpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-cpu:2.4.0"
+    gpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-gpu:3.0.0"
+    cpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-cpu:3.0.0"
     tensorboard      = module.vertex_ai.tensorboard_name
   }
 }

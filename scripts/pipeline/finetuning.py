@@ -15,6 +15,7 @@ import pandas as pd
 
 from scripts.common import resolve_repo_path
 from src.config.loader import load_training_config
+from src.config.schemas import TrainingConfig, apply_config_overrides
 from src.pipeline.fine_tuning_pipeline import create_finetuning_pipeline
 from src.utils.logging import (
     add_logging_arguments,
@@ -84,6 +85,15 @@ def build_parser() -> argparse.ArgumentParser:
             "latest_checkpoint.pth from the checkpoint directory if present."
         ),
     )
+    parser.add_argument(
+        "--override",
+        action="append",
+        default=None,
+        metavar="KEY=VALUE",
+        help=(
+            "Override a YAML config value (repeatable, e.g. --override batch_size=32)."
+        ),
+    )
     add_logging_arguments(parser)
     return parser
 
@@ -110,6 +120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         logger.info("Loading Stage 1 training config: %s", config_path)
         config = load_training_config(config_path)
+        config = apply_config_overrides(config, args.override)
         if args.device is not None:
             config["device"] = args.device
         if args.data_root is not None:
@@ -120,6 +131,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.resume == "auto"
                 else str(resolve_repo_path(args.resume))
             )
+        config = TrainingConfig.from_dict(config).to_dict()
 
         logger.info("Loading dataset: %s", dataset_path)
         if not dataset_path.exists():

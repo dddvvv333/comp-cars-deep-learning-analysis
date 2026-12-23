@@ -1,0 +1,193 @@
+"""Offline unit tests for ``src.reporting`` and its CLI."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from src.reporting import (
+    EmbeddingIndex,
+    build_comparison_table,
+    discover_experiments,
+    export_report,
+    load_metrics_jsonl,
+    render_markdown_report,
+)
+from src.reporting.cli import main as report_cli_main
+
+
+def _write_fake_experiments(root: Path) -> tuple[Path, Path]:
+    """Create minimal Stage 1 and Stage 2 experiment directories."""
+    s1 = root / "stage1_run"
+    s1.mkdir(parents=True)
+    (s1 / "results.json").write_text(
+        json.dumps(
+            {
+                "experiment_name": "resnet50_demo",
+                "config": {"model_name": "resnet50", "objective": "classification"},
+                "summary": {
+                    "metric_name": "accuracy",
+                    "baseline_accuracy": 10.0,
+                    "finetuned_accuracy": 85.5,
+                },
+                "provenance": {"package_version": "3.0.0", "git_commit": "abc1234"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (s1 / "metrics.jsonl").write_text(
+        json.dumps({"event": "metric", "epoch": 1, "metrics": {"train_loss": 0.5}})
+        + "\n\n",
+        encoding="utf-8",
+    )
+    emb = np.array(
+        [[1.0, 0.0, 0.0], [0.9, 0.1, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        dtype=np.float32,
+    )
+    np.save(s1 / "finetuned_embeddings.npy", emb)
+    np.save(s1 / "labels.npy", np.array([0, 0, 1, 2], dtype=np.int64))
+    (s1 / "split_metadata.json").write_text(
+        json.dumps(
+            {
+                "class_names": ["Toyota", "Honda", "Ford"],
+                "samples": [
+                    ["Toyota", ["img0.jpg"]],
+                    ["Toyota", ["img1.jpg"]],
+                    ["Honda", ["img2.jpg"]],
+                    ["Ford", ["img3.jpg"]],
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    s2 = root / "stage2_run"
+    s2.mkdir(parents=True)
+    (s2 / "results.json").write_text(
+        json.dumps(
+            {
+                "experiment_name": "resnet50_cluster",
+                "original_config": {
+                    "model_name": "resnet50",
+                    "objective": "classification",
+                },
+                "finetuned_analysis": {
+                    "reduction": {"best_method": "pca"},
+                    "clustering": {
+                        "best_method": "agglomerative",
+                        "comparison_df": [
+                            {
+                                "method": "agglomerative",
+                                "adjusted_rand_score": 0.72,
+                                "normalized_mutual_info": 0.81,
+                                "silhouette_score": 0.65,
+                                "purity": 0.88,
+                            }
+                        ],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (s2 / "bad" / "results.json").parent.mkdir(parents=True)
+    (s2 / "bad" / "results.json").write_text("{invalid json", encoding="utf-8")
+    return s1, s2
+
+
+class TestReportingExperiments:
+    """Verify experiment discovery, comparison tables, and report exports."""
+
+    @pytest.mark.unit
+    def test_discover_build_render_and_export(self, tmp_path: Path) -> None:
+        """Discovers Stage 1/2 runs, renders Markdown, and exports CSV/MD."""
+        assert discover_experiments(tmp_path / "missing") == []
+        assert build_comparison_table(tmp_path / "missing").empty
+        assert "No experiments found" in render_markdown_report(
+            build_comparison_table(tmp_path / "missing")
+        )
+
+        s1, _s2 = _write_fake_experiments(tmp_path)
+        events = load_metrics_jsonl(s1 / "metrics.jsonl")
+        assert len(events) == 1
+        assert load_metrics_jsonl(tmp_path / "nope.jsonl") == []
+
+        summaries = discover_experiments(tmp_path)
+        assert [s.stage for s in summaries] == ["stage1", "stage2"]
+        assert summaries[0].finetuned_metric == pytest.approx(85.5)
+        assert summaries[1].best_ari == pytest.approx(0.72)
+
+        outputs = export_report(tmp_path, tmp_path / "out")
+        assert outputs["summary_csv"].exists()
+        assert outputs["report_md"].exists()
+        md = outputs["report_md"].read_text(encoding="utf-8")
+        assert "resnet50_demo" in md
+        assert "resnet50_cluster" in md
+
+
+class TestEmbeddingIndexAndCLI:
+    """Verify cosine similarity retrieval and ``compcars-report`` CLI."""
+
+    @pytest.mark.unit
+    def test_embedding_index_queries_and_errors(self, tmp_path: Path) -> None:
+        """Retrieves expected nearest neighbor and validates inputs."""
+        s1, _s2 = _write_fake_experiments(tmp_path)
+        index = EmbeddingIndex.from_experiment_dir(s1, phase="finetuned")
+        matches = index.query_sample(0, top_k=2)
+        assert len(matches) == 2
+        assert matches[0].index == 1
+        assert matches[0].class_name == "Toyota"
+        assert matches[0].image_paths == ["img1.jpg"]
+
+        with pytest.raises(FileNotFoundError):
+            EmbeddingIndex.from_experiment_dir(s1, phase="baseline")
+        with pytest.raises(ValueError, match="2-D"):
+            EmbeddingIndex(np.zeros((4,)))
+        with pytest.raises(ValueError, match="top_k"):
+            index.query_vector(np.array([1.0, 0.0, 0.0]), top_k=0)
+        with pytest.raises(ValueError, match="dimension"):
+            index.query_vector(np.array([1.0, 0.0]), top_k=1)
+        with pytest.raises(IndexError):
+            index.query_sample(99)
+
+        # Fallback labels-only description
+        emb = np.eye(3, dtype=np.float32)
+        idx_labels = EmbeddingIndex(
+            emb, labels=np.array([0, 1, 2]), class_names=["A", "B", "C"]
+        )
+        assert idx_labels.query_sample(0, top_k=1)[0].class_name in {"B", "C"}
+
+    @pytest.mark.unit
+    def test_report_cli_summarize_and_query(self, tmp_path: Path) -> None:
+        """Runs ``summarize`` and ``query`` subcommands cleanly."""
+        s1, _s2 = _write_fake_experiments(tmp_path)
+        assert (
+            report_cli_main(
+                [
+                    "summarize",
+                    "--root",
+                    str(tmp_path),
+                    "--output-dir",
+                    str(tmp_path / "rep"),
+                ]
+            )
+            == 0
+        )
+        assert (tmp_path / "rep" / "report.md").exists()
+        assert (
+            report_cli_main(
+                [
+                    "query",
+                    "--experiment-dir",
+                    str(s1),
+                    "--sample-index",
+                    "0",
+                    "--top-k",
+                    "2",
+                ]
+            )
+            == 0
+        )

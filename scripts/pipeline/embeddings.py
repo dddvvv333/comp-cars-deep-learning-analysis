@@ -26,6 +26,7 @@ import pandas as pd
 
 from scripts.common import resolve_repo_path
 from src.config.loader import load_clustering_config
+from src.config.schemas import ClusteringConfig, apply_config_overrides
 from src.pipeline.embeddings_pipeline import create_embeddings_pipeline
 from src.utils.logging import (
     add_logging_arguments,
@@ -366,6 +367,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Recompute batch outputs even when results already exist.",
     )
+    parser.add_argument(
+        "--override",
+        action="append",
+        default=None,
+        metavar="KEY=VALUE",
+        help="Override a YAML config value (repeatable, e.g. --override seed=9).",
+    )
     add_logging_arguments(parser)
     return parser
 
@@ -387,7 +395,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         dataset_path = resolve_repo_path(args.dataset) if args.dataset else None
 
         if args.experiment_dir is not None:
-            clustering_config = load_clustering_config(config_path)
+            clustering_config = apply_config_overrides(
+                load_clustering_config(config_path), args.override
+            )
+            clustering_config = ClusteringConfig.from_dict(clustering_config).to_dict()
             dataset_df = (
                 pd.read_csv(dataset_path)
                 if dataset_path is not None and dataset_path.exists()

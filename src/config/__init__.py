@@ -16,12 +16,16 @@ from .loader import (
     load_yaml_config,
     merge_stage_configs,
 )
+from .schemas import ClusteringConfig, TrainingConfig, apply_config_overrides
 
 __all__ = [
     "CLUSTERING_ONLY_KEYS",
     "DEPRECATED_CONFIG_KEYS",
     "TRAINING_ONLY_KEYS",
+    "ClusteringConfig",
     "ConfigError",
+    "TrainingConfig",
+    "apply_config_overrides",
     "defaults",
     "load_clustering_config",
     "load_training_config",
@@ -29,5 +33,5 @@ __all__ = [
     "merge_stage_configs",
 ]
 
-__version__ = "2.4.0"
+__version__ = "3.0.0"
 __author__ = "Diego Vega"

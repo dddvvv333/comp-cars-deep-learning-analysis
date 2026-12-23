@@ -3,6 +3,14 @@
 All notable changes to this project are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [3.0.0] - 2026-12-23
+
+### Added
+- Typed and validated configuration schemas (`src/config/schemas.py`: `TrainingConfig`, `ClusteringConfig`, `apply_config_overrides`) with repeatable `--override KEY=VALUE` CLI flags on Stage 1 and Stage 2 CLIs.
+- Unified reporting and cosine-similarity retrieval package (`src/reporting/`): `discover_experiments`, `build_comparison_table`, `render_markdown_report`, `export_report`, `load_metrics_jsonl`, `EmbeddingIndex`, and `compcars-report` CLI (`summarize` and `query`).
+- Vertex AI 2-step KFP v2 pipeline generator/submitter (`scripts/cloud/submit_vertex_pipeline.py`, `compcars-pipeline` CLI) chaining Stage 1 (GPU) → Stage 2 (CPU).
+- Interactive Streamlit explorer app (`app/explorer.py`) for experiment leaderboard/training curves, 2-D cluster scatter plots, and vehicle similarity retrieval.
+
 ## [2.4.0] - 2026-12-23
 
 ### Added

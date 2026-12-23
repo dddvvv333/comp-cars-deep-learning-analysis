@@ -1,6 +1,6 @@
 .PHONY: install lint format typecheck test check docker-cpu docker-gpu tf-validate clean
 
-IMAGE_TAG ?= 2.4.0
+IMAGE_TAG ?= 3.0.0
 
 install:
 	uv sync --extra train

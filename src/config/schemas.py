@@ -1,0 +1,283 @@
+"""Typed and validated configuration schemas for Stage 1 and Stage 2.
+
+Uses stdlib :mod:`dataclasses` and :mod:`yaml` (zero extra dependencies) to
+validate Stage 1 (GPU training/extraction) and Stage 2 (CPU clustering) YAML
+configurations early and apply ``--override KEY=VALUE`` CLI overrides cleanly.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, fields
+from typing import Any
+
+import yaml
+
+from .defaults import (
+    CLASS_GRANULARITY_OPTIONS,
+    DEFAULT_BACKBONE_LR,
+    DEFAULT_BATCH_SIZE,
+    DEFAULT_CLASS_GRANULARITY,
+    DEFAULT_CLUSTERING_METHODS,
+    DEFAULT_CLUSTERING_TRIALS,
+    DEFAULT_FINETUNE_CRITERION,
+    DEFAULT_FINETUNE_EPOCHS,
+    DEFAULT_FINETUNE_OPTIMIZER_TYPE,
+    DEFAULT_GENERATE_VISUALIZATIONS,
+    DEFAULT_GRADIENT_CLIP_VALUE,
+    DEFAULT_GRAYSCALE,
+    DEFAULT_HEAD_LR,
+    DEFAULT_K,
+    DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ,
+    DEFAULT_MIN_IMAGES,
+    DEFAULT_MODEL_NAME,
+    DEFAULT_MODEL_TYPE,
+    DEFAULT_N_CLUSTERS_TO_VISUALIZE,
+    DEFAULT_N_JOBS,
+    DEFAULT_NUM_WORKERS,
+    DEFAULT_OBJECTIVE,
+    DEFAULT_ONESHOT_RATIO,
+    DEFAULT_P,
+    DEFAULT_PATIENCE,
+    DEFAULT_PIN_MEMORY,
+    DEFAULT_REDUCER_BATCH_SIZE,
+    DEFAULT_REDUCER_METHODS,
+    DEFAULT_REDUCER_TRIALS,
+    DEFAULT_RESIZE,
+    DEFAULT_SCHEDULER_TYPE,
+    DEFAULT_SEED,
+    DEFAULT_TEST_RATIO,
+    DEFAULT_TRAIN_RATIO,
+    DEFAULT_USE_AMP,
+    DEFAULT_USE_AUGMENT,
+    DEFAULT_USE_BBOX,
+    DEFAULT_USE_EARLY_STOPPING,
+    DEFAULT_USE_INCREMENTAL,
+    DEFAULT_USE_SCHEDULER,
+    DEFAULT_VAL_RATIO,
+    DEFAULT_VIEWS,
+    DEFAULT_WARMUP_EPOCHS,
+    DEFAULT_WEIGHT_DECAY,
+    DEFAULT_WEIGHTS,
+)
+from .loader import ConfigError
+
+__all__ = [
+    "ClusteringConfig",
+    "TrainingConfig",
+    "apply_config_overrides",
+]
+
+_VALID_OBJECTIVES: frozenset[str] = frozenset(
+    {"classification", "metric_learning", "CLIP", "clip"}
+)
+_VALID_AMP_DTYPES: frozenset[str] = frozenset({"float16", "bfloat16", "auto"})
+_VALID_REDUCER_METHODS: frozenset[str] = frozenset({"pca", "umap", "tsne"})
+_VALID_CLUSTERING_METHODS: frozenset[str] = frozenset(
+    {"dbscan", "hdbscan", "optics", "agglomerative"}
+)
+
+
+def apply_config_overrides(
+    config: Mapping[str, Any],
+    overrides: Sequence[str] | None,
+) -> dict[str, Any]:
+    """Apply ``KEY=VALUE`` overrides (parsed as YAML scalars/lists) to a config.
+
+    Args:
+        config: Base configuration dictionary.
+        overrides: Optional sequence of ``"key=value"`` override strings.
+
+    Returns:
+        Shallow copy of ``config`` with overrides applied.
+
+    Raises:
+        ConfigError: If an override string is missing ``=`` or has an empty key.
+    """
+    updated = dict(config)
+    if not overrides:
+        return updated
+
+    for item in overrides:
+        if "=" not in item:
+            raise ConfigError(
+                f"Invalid override '{item}'. Expected format 'key=value'."
+            )
+        raw_key, raw_value = item.split("=", 1)
+        key = raw_key.strip()
+        if not key:
+            raise ConfigError(f"Override key cannot be empty in '{item}'.")
+        updated[key] = yaml.safe_load(raw_value)
+    return updated
+
+
+@dataclass
+class TrainingConfig:
+    """Validated Stage 1 (GPU training and embedding extraction) config."""
+
+    views: list[str] = field(default_factory=lambda: list(DEFAULT_VIEWS))
+    class_granularity: str = DEFAULT_CLASS_GRANULARITY
+    min_images: int = DEFAULT_MIN_IMAGES
+    train_ratio: float = DEFAULT_TRAIN_RATIO
+    val_ratio: float = DEFAULT_VAL_RATIO
+    test_ratio: float = DEFAULT_TEST_RATIO
+    seed: int = DEFAULT_SEED
+    image_size: list[int] = field(default_factory=lambda: list(DEFAULT_RESIZE))
+    grayscale: bool = DEFAULT_GRAYSCALE
+    use_bbox: bool = DEFAULT_USE_BBOX
+    augment: bool = DEFAULT_USE_AUGMENT
+    include_oneshot_in_test: bool = False
+    oneshot_ratio: float = DEFAULT_ONESHOT_RATIO
+    model_type: str = DEFAULT_MODEL_TYPE
+    model_name: str = DEFAULT_MODEL_NAME
+    weights: str = DEFAULT_WEIGHTS
+    objective: str = DEFAULT_OBJECTIVE
+    sampling_strategy: str = "standard"
+    batch_size: int = DEFAULT_BATCH_SIZE
+    p_classes: int = DEFAULT_P
+    k_samples: int = DEFAULT_K
+    num_workers: int = DEFAULT_NUM_WORKERS
+    pin_memory: bool = DEFAULT_PIN_MEMORY
+    device: str = "cpu"
+    finetune_epochs: int = DEFAULT_FINETUNE_EPOCHS
+    finetune_criterion: str | dict[str, Any] = DEFAULT_FINETUNE_CRITERION
+    finetune_optimizer_type: str = DEFAULT_FINETUNE_OPTIMIZER_TYPE
+    finetune_backbone_lr: float = DEFAULT_BACKBONE_LR
+    finetune_head_lr: float = DEFAULT_HEAD_LR
+    finetune_optimizer_weight_decay: float = DEFAULT_WEIGHT_DECAY
+    use_scheduler: bool = DEFAULT_USE_SCHEDULER
+    scheduler_type: str = DEFAULT_SCHEDULER_TYPE
+    warmup_epochs: int = DEFAULT_WARMUP_EPOCHS
+    use_early_stopping: bool = DEFAULT_USE_EARLY_STOPPING
+    patience: int = DEFAULT_PATIENCE
+    gradient_clip_value: float | None = DEFAULT_GRADIENT_CLIP_VALUE
+    use_amp: bool = DEFAULT_USE_AMP
+    amp_dtype: str = "float16"
+    compile_model: bool = False
+    clip_finetuning_phases: dict[str, Any] | None = None
+    data_root: str | None = None
+    checkpoint_dir: str | None = None
+    resume_from: str | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Validate Stage 1 training configuration values."""
+        if not self.views:
+            raise ConfigError("views must be a non-empty list.")
+        if self.class_granularity not in CLASS_GRANULARITY_OPTIONS:
+            raise ConfigError(
+                f"class_granularity must be one of {sorted(CLASS_GRANULARITY_OPTIONS)}"
+            )
+        if self.min_images < 2:
+            raise ConfigError("min_images must be >= 2.")
+        ratio_sum = self.train_ratio + self.val_ratio + self.test_ratio
+        if not math.isclose(ratio_sum, 1.0, abs_tol=1e-5):
+            raise ConfigError(
+                f"train_ratio + val_ratio + test_ratio must equal 1.0, got {ratio_sum}"
+            )
+        if self.batch_size <= 0:
+            raise ConfigError("batch_size must be > 0.")
+        if self.finetune_epochs <= 0:
+            raise ConfigError("finetune_epochs must be > 0.")
+        if self.objective not in _VALID_OBJECTIVES:
+            raise ConfigError(
+                f"Unsupported objective '{self.objective}'. "
+                f"Expected one of {sorted(_VALID_OBJECTIVES)}."
+            )
+        if self.amp_dtype.strip().lower() not in _VALID_AMP_DTYPES:
+            raise ConfigError(
+                f"Unsupported amp_dtype '{self.amp_dtype}'. "
+                f"Expected one of {sorted(_VALID_AMP_DTYPES)}."
+            )
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> TrainingConfig:
+        """Construct and validate a ``TrainingConfig`` from a mapping."""
+        known = {f.name for f in fields(cls) if f.name != "extra"}
+        kwargs = {k: v for k, v in data.items() if k in known}
+        extra = {k: v for k, v in data.items() if k not in known}
+        return cls(**kwargs, extra=extra)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this config back to a plain dictionary."""
+        result: dict[str, Any] = {}
+        for f in fields(self):
+            if f.name == "extra":
+                continue
+            value = getattr(self, f.name)
+            if value is not None:
+                result[f.name] = value
+        result.update(self.extra)
+        return result
+
+
+@dataclass
+class ClusteringConfig:
+    """Validated Stage 2 (CPU reduction and clustering) config."""
+
+    seed: int = DEFAULT_SEED
+    reducer_trials: int = DEFAULT_REDUCER_TRIALS
+    reducer_methods: list[str] = field(
+        default_factory=lambda: list(DEFAULT_REDUCER_METHODS)
+    )
+    use_incremental: bool = DEFAULT_USE_INCREMENTAL
+    reducer_batch_size: int = DEFAULT_REDUCER_BATCH_SIZE
+    clustering_trials: int = DEFAULT_CLUSTERING_TRIALS
+    clustering_methods: list[str] = field(
+        default_factory=lambda: list(DEFAULT_CLUSTERING_METHODS)
+    )
+    n_jobs: int = DEFAULT_N_JOBS
+    optuna_n_jobs: int = 1
+    optuna_storage: str | None = None
+    generate_visualizations: bool = DEFAULT_GENERATE_VISUALIZATIONS
+    n_clusters_to_visualize: int = DEFAULT_N_CLUSTERS_TO_VISUALIZE
+    max_classes_per_cluster_viz: int = DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """Validate Stage 2 clustering configuration values."""
+        if self.reducer_trials <= 0:
+            raise ConfigError("reducer_trials must be > 0.")
+        if self.clustering_trials <= 0:
+            raise ConfigError("clustering_trials must be > 0.")
+        if not self.reducer_methods:
+            raise ConfigError("reducer_methods must be a non-empty list.")
+        bad_reducers = sorted(set(self.reducer_methods) - _VALID_REDUCER_METHODS)
+        if bad_reducers:
+            raise ConfigError(
+                f"Unsupported reducer_methods {bad_reducers}. "
+                f"Expected subset of {sorted(_VALID_REDUCER_METHODS)}."
+            )
+        if not self.clustering_methods:
+            raise ConfigError("clustering_methods must be a non-empty list.")
+        bad_clusterers = sorted(
+            set(self.clustering_methods) - _VALID_CLUSTERING_METHODS
+        )
+        if bad_clusterers:
+            raise ConfigError(
+                f"Unsupported clustering_methods {bad_clusterers}. "
+                f"Expected subset of {sorted(_VALID_CLUSTERING_METHODS)}."
+            )
+        if self.optuna_n_jobs < 1:
+            raise ConfigError("optuna_n_jobs must be >= 1.")
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ClusteringConfig:
+        """Construct and validate a ``ClusteringConfig`` from a mapping."""
+        known = {f.name for f in fields(cls) if f.name != "extra"}
+        kwargs = {k: v for k, v in data.items() if k in known}
+        extra = {k: v for k, v in data.items() if k not in known}
+        return cls(**kwargs, extra=extra)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize this config back to a plain dictionary."""
+        result: dict[str, Any] = {}
+        for f in fields(self):
+            if f.name == "extra":
+                continue
+            value = getattr(self, f.name)
+            if value is not None:
+                result[f.name] = value
+        result.update(self.extra)
+        return result

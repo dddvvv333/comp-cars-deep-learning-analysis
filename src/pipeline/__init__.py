@@ -25,5 +25,5 @@ __all__ = [
     "create_finetuning_pipeline",
 ]
 
-__version__ = "2.4.0"
+__version__ = "3.0.0"
 __author__ = "Diego Vega"

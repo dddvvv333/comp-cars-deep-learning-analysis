@@ -117,7 +117,10 @@ class TestConfigExports:
         assert hasattr(defaults, "DEFAULT_CLUSTERING_METHODS")
         assert hasattr(defaults, "DEFAULT_REDUCER_METHODS")
         for symbol in (
+            "ClusteringConfig",
             "ConfigError",
+            "TrainingConfig",
+            "apply_config_overrides",
             "defaults",
             "load_clustering_config",
             "load_training_config",
@@ -127,3 +130,52 @@ class TestConfigExports:
             assert hasattr(config_pkg, symbol)
         assert not hasattr(config_pkg, "TransformConfig")
         assert not hasattr(config_pkg, "create_standard_transform")
+
+
+class TestConfigSchemasAndOverrides:
+    """Validate typed schemas and ``--override`` parsing."""
+
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "yaml_path",
+        sorted((REPO_ROOT / "configs" / "training").glob("*.yaml")),
+        ids=lambda p: p.name,
+    )
+    def test_training_schema_accepts_repo_yamls(self, yaml_path: Path) -> None:
+        """All checked-in training YAMLs pass ``TrainingConfig`` validation."""
+        raw = load_training_config(yaml_path)
+        schema = config_pkg.TrainingConfig.from_dict(raw)
+        assert schema.to_dict()["model_name"] == raw["model_name"]
+
+    @pytest.mark.unit
+    def test_clustering_schema_accepts_repo_yaml(self) -> None:
+        """``configs/clustering.yaml`` passes ``ClusteringConfig`` validation."""
+        raw = load_clustering_config(REPO_ROOT / "configs" / "clustering.yaml")
+        schema = config_pkg.ClusteringConfig.from_dict(raw)
+        assert schema.to_dict()["reducer_methods"] == raw["reducer_methods"]
+
+    @pytest.mark.unit
+    def test_schema_validation_errors_and_overrides(self) -> None:
+        """Rejects invalid overrides and invalid schema field values."""
+        updated = config_pkg.apply_config_overrides(
+            {"batch_size": 16}, ["batch_size=32", "compile_model=true"]
+        )
+        assert updated == {"batch_size": 32, "compile_model": True}
+
+        with pytest.raises(config_pkg.ConfigError, match="key=value"):
+            config_pkg.apply_config_overrides({}, ["missing_equals"])
+        with pytest.raises(config_pkg.ConfigError, match="empty"):
+            config_pkg.apply_config_overrides({}, ["=123"])
+
+        with pytest.raises(config_pkg.ConfigError, match="1.0"):
+            config_pkg.TrainingConfig(train_ratio=0.5, val_ratio=0.2, test_ratio=0.1)
+        with pytest.raises(config_pkg.ConfigError, match="batch_size"):
+            config_pkg.TrainingConfig(batch_size=0)
+        with pytest.raises(config_pkg.ConfigError, match="amp_dtype"):
+            config_pkg.TrainingConfig(amp_dtype="fp8")
+        with pytest.raises(config_pkg.ConfigError, match="reducer_methods"):
+            config_pkg.ClusteringConfig(reducer_methods=["invalid"])
+        with pytest.raises(config_pkg.ConfigError, match="clustering_methods"):
+            config_pkg.ClusteringConfig(clustering_methods=["kmeans"])
+        with pytest.raises(config_pkg.ConfigError, match="optuna_n_jobs"):
+            config_pkg.ClusteringConfig(optuna_n_jobs=0)

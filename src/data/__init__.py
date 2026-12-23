@@ -33,5 +33,5 @@ __all__ = [
     "robust_collate_fn",
 ]
 
-__version__ = "2.4.0"
+__version__ = "3.0.0"
 __author__ = "Diego Vega"

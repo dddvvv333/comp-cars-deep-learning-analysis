@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "comp-cars-deep-learning-analysis"
-version = "2.4.0"
+version = "3.0.0"
 description = "Vehicle analysis with deep learning using the CompCars dataset"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -75,6 +75,8 @@ Repository = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis.git"
 compcars-train = "scripts.pipeline.finetuning:main"
 compcars-cluster = "scripts.pipeline.embeddings:main"
 compcars-vertex = "scripts.cloud.submit_vertex_job:main"
+compcars-pipeline = "scripts.cloud.submit_vertex_pipeline:main"
+compcars-report = "src.reporting.cli:main"
 compcars-gcs = "src.utils.gcs:_main"
 
 [tool.setuptools.packages.find]

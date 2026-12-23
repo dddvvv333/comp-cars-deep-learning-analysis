@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 
-from . import clustering, config, data, models, pipeline, utils
+from . import clustering, config, data, models, pipeline, reporting, utils
 from .clustering import (
     ClusteringAnalyzer,
     ClusterVisualizer,
@@ -87,10 +87,11 @@ __all__ = [
     "merge_stage_configs",
     "models",
     "pipeline",
+    "reporting",
     "utils",
 ]
 
-__version__ = "2.4.0"
+__version__ = "3.0.0"
 __author__ = "Diego Vega"
 __email__ = "diegovega2000@live.com"
 __description__ = "Vehicle analysis with deep learning using the CompCars dataset"

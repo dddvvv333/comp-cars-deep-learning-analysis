@@ -153,7 +153,7 @@ def test_end_to_end_stage1_to_stage2_cli(
         assert (stage1_dir / expected).exists(), f"Missing Stage 1 artifact: {expected}"
 
     stage1_results = json.loads((stage1_dir / "results.json").read_text("utf-8"))
-    assert stage1_results["provenance"]["package_version"] == "2.4.0"
+    assert stage1_results["provenance"]["package_version"] == "3.0.0"
 
     cluster_cfg_path = tmp_path / "clustering.yaml"
     cluster_cfg_path.write_text(
@@ -206,7 +206,7 @@ def test_end_to_end_stage1_to_stage2_cli(
         assert (stage2_dir / expected).exists(), f"Missing Stage 2 artifact: {expected}"
 
     stage2_results = json.loads((stage2_dir / "results.json").read_text("utf-8"))
-    assert stage2_results["provenance"]["package_version"] == "2.4.0"
+    assert stage2_results["provenance"]["package_version"] == "3.0.0"
     assert isinstance(
         stage2_results["baseline_analysis"]["reduction"]["scores"]["pca"], float
     )
