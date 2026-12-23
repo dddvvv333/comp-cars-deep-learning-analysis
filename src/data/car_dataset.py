@@ -984,6 +984,8 @@ def create_car_dataset(
     sampling_strategy: str = "standard",
     p_classes: int = DEFAULT_P,
     k_samples: int = DEFAULT_K,
+    persistent_workers: bool | None = None,
+    prefetch_factor: int | None = None,
     **dataset_kwargs: Any,
 ) -> dict[str, Any]:
     """Create a ``CarDataset`` with percentage-based splits and DataLoaders.
@@ -1003,6 +1005,10 @@ def create_car_dataset(
         sampling_strategy: ``'standard'`` or ``'pk'``.
         p_classes: Classes per batch when using ``'pk'`` sampling.
         k_samples: Samples per class when using ``'pk'`` sampling.
+        persistent_workers: Keep worker processes alive across epochs when
+            ``num_workers > 0`` (defaults to ``True``).
+        prefetch_factor: Batches prefetched per worker when ``num_workers > 0``
+            (defaults to ``2``).
         **dataset_kwargs: Extra keyword arguments forwarded to ``CarDataset``.
 
     Returns:
@@ -1040,6 +1046,14 @@ def create_car_dataset(
     use_pin_memory = torch.cuda.is_available()
     worker_init_fn = make_dataloader_worker_init_fn(seed)
     generator = make_torch_generator(seed)
+    worker_kwargs: dict[str, Any] = {}
+    if num_workers > 0:
+        worker_kwargs["persistent_workers"] = (
+            True if persistent_workers is None else bool(persistent_workers)
+        )
+        worker_kwargs["prefetch_factor"] = (
+            2 if prefetch_factor is None else int(prefetch_factor)
+        )
 
     train_sampler: MPerClassSamplerWrapper | None
     if sampling_strategy == "standard":
@@ -1053,6 +1067,7 @@ def create_car_dataset(
             collate_fn=robust_collate_fn,
             worker_init_fn=worker_init_fn,
             generator=generator,
+            **worker_kwargs,
         )
         logger.info(f"Train loader: standard shuffle, batch_size={batch_size}")
     else:
@@ -1070,6 +1085,7 @@ def create_car_dataset(
             pin_memory=use_pin_memory,
             collate_fn=robust_collate_fn,
             worker_init_fn=worker_init_fn,
+            **worker_kwargs,
         )
         logger.info(
             f"Train loader: P x K sampling (MPerClassSampler), "
@@ -1087,6 +1103,7 @@ def create_car_dataset(
         pin_memory=use_pin_memory,
         collate_fn=robust_collate_fn,
         worker_init_fn=worker_init_fn,
+        **worker_kwargs,
     )
 
     test_dataset = copy.deepcopy(base_dataset)
@@ -1100,6 +1117,7 @@ def create_car_dataset(
         pin_memory=use_pin_memory,
         collate_fn=robust_collate_fn,
         worker_init_fn=worker_init_fn,
+        **worker_kwargs,
     )
 
     logger.info(

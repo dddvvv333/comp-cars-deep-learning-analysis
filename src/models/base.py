@@ -9,7 +9,7 @@ from torch.utils.data import DataLoader
 
 from src.utils.logging import get_logger
 
-__all__ = ["setup_amp_scaler", "validate_common_model_params"]
+__all__ = ["resolve_amp_dtype", "setup_amp_scaler", "validate_common_model_params"]
 
 
 logger = get_logger(__name__)
@@ -60,21 +60,63 @@ def validate_common_model_params(
             raise ValueError(f"{key} must be a DataLoader instance")
 
 
+def resolve_amp_dtype(
+    device: torch.device,
+    amp_dtype: str = "float16",
+) -> torch.dtype:
+    """Resolve the PyTorch autocast dtype for the given device and config.
+
+    Args:
+        device: Target compute device.
+        amp_dtype: One of ``"float16"``, ``"bfloat16"``, or ``"auto"``.
+
+    Returns:
+        Corresponding ``torch.dtype``.
+
+    Raises:
+        ValueError: If ``amp_dtype`` is unsupported.
+    """
+    normalized = amp_dtype.strip().lower()
+    if normalized == "float16":
+        return torch.float16
+    if normalized == "bfloat16":
+        return torch.bfloat16
+    if normalized == "auto":
+        if (
+            device.type == "cuda"
+            and hasattr(torch.cuda, "is_bf16_supported")
+            and torch.cuda.is_bf16_supported()
+        ):
+            return torch.bfloat16
+        return torch.float16
+    raise ValueError(
+        f"Unsupported amp_dtype '{amp_dtype}'. "
+        "Expected one of: 'float16', 'bfloat16', 'auto'."
+    )
+
+
 def setup_amp_scaler(
     device: torch.device,
     use_amp: bool,
+    amp_dtype: str = "float16",
 ) -> tuple[bool, torch.amp.GradScaler | None]:
     """Configure Automatic Mixed Precision scaler for the target device.
 
     Args:
         device: Target compute device.
         use_amp: Whether AMP was requested by the caller.
+        amp_dtype: Target autocast dtype (``"float16"``, ``"bfloat16"``, or
+            ``"auto"``). BF16 does not require a ``GradScaler``.
 
     Returns:
         Tuple of ``(enabled_use_amp, scaler_or_none)``.
     """
+    resolved_dtype = resolve_amp_dtype(device, amp_dtype)
     if use_amp and device.type == "cuda":
-        logger.info("Automatic Mixed Precision enabled")
+        if resolved_dtype == torch.bfloat16:
+            logger.info("Automatic Mixed Precision enabled (bfloat16, no GradScaler)")
+            return True, None
+        logger.info("Automatic Mixed Precision enabled (float16)")
         return True, torch.amp.GradScaler("cuda")
     if use_amp:
         logger.warning("AMP requested but no GPU available; disabling AMP")

@@ -210,3 +210,42 @@ variable "workbench_accelerator_count" {
   type        = number
   default     = 1
 }
+
+# ---------------------------------------------------------------------------
+# Security (WIF) & FinOps
+# ---------------------------------------------------------------------------
+variable "github_repository" {
+  description = "Optional GitHub repo (owner/name) to enable keyless Workload Identity Federation for CI/CD."
+  type        = string
+  default     = ""
+}
+
+variable "enable_vm_auto_stop" {
+  description = "Attach a daily auto-stop schedule policy to GCE GPU/CPU VMs."
+  type        = bool
+  default     = false
+}
+
+variable "vm_stop_schedule" {
+  description = "Cron schedule for stopping GCE VMs automatically."
+  type        = string
+  default     = "0 23 * * *"
+}
+
+variable "vm_schedule_time_zone" {
+  description = "IANA time zone for vm_stop_schedule."
+  type        = string
+  default     = "UTC"
+}
+
+variable "billing_account_id" {
+  description = "Optional GCP billing account ID for monthly budget alerts (empty disables budget resource)."
+  type        = string
+  default     = ""
+}
+
+variable "monthly_budget_amount_usd" {
+  description = "Monthly project budget alert threshold amount in USD."
+  type        = number
+  default     = 100
+}

@@ -3,6 +3,22 @@
 All notable changes to this project are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [2.4.0] - 2026-12-23
+
+### Added
+- Split optional dependencies in `pyproject.toml` (`[project.optional-dependencies] train`) so the Stage 2 `cpu` Docker image is completely PyTorch-free and locked via `uv.lock`.
+- BF16/auto AMP dtype support (`resolve_amp_dtype`), `non_blocking=True` device transfers, `persistent_workers` / `prefetch_factor` DataLoader defaults when `num_workers > 0`, and optional `compile_model` (`torch.compile`) support.
+- Parallel/persistent Optuna tuning (`optuna_n_jobs`, `optuna_storage`) in `DimensionalityReducer` and `ClusteringAnalyzer`.
+- Compressed `{phase}_reduced_embeddings.npz` and `{phase}_cluster_labels.npz` Stage 2 outputs so `results.json` stores compact scalar summaries.
+- Optional lazy TensorBoard scalar sink in `MetricLogger` (auto-reads `AIP_TENSORBOARD_LOG_DIR`).
+- Terraform keyless GitHub Actions Workload Identity Federation (WIF), toggleable GCE VM auto-stop schedule (`google_compute_resource_policy`), and optional billing budget alerts (`modules/finops`).
+
+### Changed
+- Removed per-batch pairwise `cdist` inside `MultiViewVisionModel._validate_epoch` and vectorized `MultiViewCLIPModel._calculate_recall_metrics` (mathematically identical, significantly faster).
+- Stage 1 `FineTuningPipeline.save_results()` now exports `baseline_embeddings.npy` and `finetuned_embeddings.npy` directly instead of `.pt` tensors.
+- Cached `ClusteringAnalyzer.evaluate_clustering()` results across `cluster_all()`, `compare_methods()`, and `get_best_result()`, and cached `DimensionalityReducer.scores`.
+- Removed unused `MedianPruner` instantiation from `DimensionalityReducer` and `ClusteringAnalyzer`.
+
 ## [2.3.0] - 2026-12-23
 
 ### Added

@@ -96,6 +96,8 @@ class ClusteringAnalyzer:
         optimizer_trials: int = DEFAULT_CLUSTERING_TRIALS,
         available_methods: list[str] | None = None,
         n_jobs: int = DEFAULT_N_JOBS,
+        optuna_n_jobs: int = 1,
+        optuna_storage: str | None = None,
     ) -> None:
         """Initialize the clustering analyzer.
 
@@ -106,6 +108,9 @@ class ClusteringAnalyzer:
             optimizer_trials: Number of Optuna trials per method.
             available_methods: Methods to expose.
             n_jobs: CPU cores for parallelism (``-1`` uses all minus one).
+            optuna_n_jobs: Parallel Optuna trial workers (default: ``1``).
+            optuna_storage: Optional Optuna RDB storage URL (e.g., SQLite) for
+                resumable sweeps.
         """
         if available_methods is None:
             available_methods = list(DEFAULT_CLUSTERING_METHODS)
@@ -116,11 +121,14 @@ class ClusteringAnalyzer:
         self.optimizer_trials = optimizer_trials
         self.available_methods = available_methods
         self.n_jobs = n_jobs if n_jobs != -1 else max(1, mp.cpu_count() - 1)
+        self.optuna_n_jobs = max(1, int(optuna_n_jobs))
+        self.optuna_storage = optuna_storage
         self.n_true_clusters = len(np.unique(self.true_labels))
 
         self.results: dict[str, np.ndarray] = {}
         self.best_params: dict[str, dict[str, Any]] = {}
         self.cluster_labels: dict[str, np.ndarray] = {}
+        self._metrics_cache: dict[str, dict[str, float]] = {}
 
         logger.info(
             f"ClusteringAnalyzer initialized: {len(self.embeddings)} samples, "
@@ -360,10 +368,9 @@ class ClusteringAnalyzer:
         study = optuna.create_study(
             direction="maximize",
             sampler=sampler,
-            pruner=optuna.pruners.MedianPruner(
-                n_startup_trials=10,
-                n_warmup_steps=15,
-            ),
+            study_name=f"clustering_{method}" if self.optuna_storage else None,
+            storage=self.optuna_storage,
+            load_if_exists=bool(self.optuna_storage),
         )
 
         try:
@@ -373,7 +380,7 @@ class ClusteringAnalyzer:
                     objective,
                     n_trials=self.optimizer_trials,
                     show_progress_bar=False,
-                    n_jobs=1,
+                    n_jobs=self.optuna_n_jobs,
                     catch=(Exception,),
                 )
         except KeyboardInterrupt:
@@ -446,6 +453,7 @@ class ClusteringAnalyzer:
                 self.cluster_labels[method] = labels
 
                 metrics = self.evaluate_clustering(labels, method)
+                self._metrics_cache[method] = metrics
                 metrics_summary: dict[str, Any] = {
                     "n_clusters": int(len(np.unique(labels))),
                     "silhouette_score": float(metrics["silhouette_score"]),
@@ -585,7 +593,10 @@ class ClusteringAnalyzer:
 
         comparison_data: list[dict[str, Any]] = []
         for method, labels in self.results.items():
-            metrics = self.evaluate_clustering(labels, method)
+            metrics = self._metrics_cache.get(method)
+            if metrics is None:
+                metrics = self.evaluate_clustering(labels, method)
+                self._metrics_cache[method] = metrics
             row_data: dict[str, Any] = {"method": method, **metrics}
             comparison_data.append(row_data)
 
@@ -631,7 +642,11 @@ class ClusteringAnalyzer:
         best_method = next(iter(self.results))
 
         for method, labels in self.results.items():
-            score = self.evaluate_clustering(labels)[metric]
+            metrics = self._metrics_cache.get(method)
+            if metrics is None:
+                metrics = self.evaluate_clustering(labels, method)
+                self._metrics_cache[method] = metrics
+            score = metrics[metric]
             if (minimize and score < best_score) or (
                 not minimize and score > best_score
             ):

@@ -133,8 +133,8 @@ class TestFineTuningPipeline:
         for name in (
             "config.json",
             "results.json",
-            "baseline_embeddings.pt",
-            "finetuned_embeddings.pt",
+            "baseline_embeddings.npy",
+            "finetuned_embeddings.npy",
             "labels.npy",
             "split_metadata.json",
             "training_history.pt",
@@ -734,7 +734,7 @@ class TestPipelineCLIs:
         out_dir = tmp_path / "out"
         pipe = EmbeddingsPipeline({"seed": 333}, experiment_name="prov_test")
         res = pipe.run_experiment_dir(ft_dir, output_dir=out_dir, mode="finetuned")
-        assert res["provenance"]["package_version"] == "2.3.0"
+        assert res["provenance"]["package_version"] == "2.4.0"
 
         metrics_lines = [
             json.loads(line)

@@ -7,7 +7,7 @@ Thank you for contributing to **CompCars Deep Learning Analysis**.
 This project uses [`uv`](https://docs.astral.sh/uv/) and Python **3.12+**:
 
 ```bash
-uv sync
+uv sync --extra train
 uv run pre-commit install
 ```
 

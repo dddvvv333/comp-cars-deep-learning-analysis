@@ -43,6 +43,16 @@ output "cicd_service_account_email" {
   value       = module.iam.cicd_sa_email
 }
 
+output "wif_provider_name" {
+  description = "GitHub Actions WIF provider resource name (null if disabled)."
+  value       = module.iam.wif_provider_name
+}
+
+output "billing_budget_name" {
+  description = "Monthly billing budget resource name (null if disabled)."
+  value       = module.finops.budget_name
+}
+
 output "gpu_vm_name" {
   description = "Stage 1 GPU GCE VM name (null if disabled)."
   value       = module.compute_vms.gpu_vm_name
@@ -86,8 +96,8 @@ output "submit_vertex_job_hints" {
     data_bucket      = module.storage.data_bucket_name
     artifacts_bucket = module.storage.artifacts_bucket_name
     service_account  = module.iam.workload_sa_email
-    gpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-gpu:2.2.0"
-    cpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-cpu:2.2.0"
+    gpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-gpu:2.4.0"
+    cpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-cpu:2.4.0"
     tensorboard      = module.vertex_ai.tensorboard_name
   }
 }

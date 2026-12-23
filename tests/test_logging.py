@@ -337,3 +337,56 @@ class TestMetricLogger:
 
         # MetricLogger without a file path still logs cleanly
         MetricLogger().log_metrics({"x": 1.0})
+
+    @pytest.mark.unit
+    def test_metric_logger_tensorboard_sink_and_fallback(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Emits scalars to SummaryWriter when available and degrades gracefully."""
+        import sys
+        import types
+
+        scalars: list[tuple[str, float, int]] = []
+        closed = {"flushed": False, "closed": False}
+
+        class _FakeWriter:
+            def __init__(self, log_dir: str) -> None:
+                self.log_dir = log_dir
+
+            def add_scalar(self, tag: str, value: float, step: int) -> None:
+                scalars.append((tag, value, step))
+
+            def flush(self) -> None:
+                closed["flushed"] = True
+
+            def close(self) -> None:
+                closed["closed"] = True
+
+        fake_tb = types.SimpleNamespace(SummaryWriter=_FakeWriter)
+        monkeypatch.setitem(sys.modules, "torch.utils.tensorboard", fake_tb)
+
+        tb_dir = tmp_path / "tb"
+        with MetricLogger(tmp_path / "m.jsonl", tensorboard_dir=tb_dir) as ml:
+            ml.log_metrics({"loss": 0.5, "skip_bool": True}, epoch=3, phase="train")
+            log_metrics({"val_loss": 0.4}, step=9, phase="val")
+
+        assert ("train/loss", 0.5, 3) in scalars
+        assert ("val/val_loss", 0.4, 9) in scalars
+        assert all("skip_bool" not in tag for tag, _, _ in scalars)
+        assert closed["flushed"] is True
+        assert closed["closed"] is True
+
+        # Graceful fallback when SummaryWriter import fails
+        def _boom(*_args: object, **_kwargs: object) -> None:
+            raise ImportError("no tensorboard")
+
+        monkeypatch.setitem(
+            sys.modules,
+            "torch.utils.tensorboard",
+            types.SimpleNamespace(SummaryWriter=_boom),
+        )
+        with MetricLogger(tensorboard_dir=tmp_path / "tb2") as ml2:
+            ml2.log_metrics({"loss": 0.1}, epoch=1)
+        assert ml2._tb_unavailable is True

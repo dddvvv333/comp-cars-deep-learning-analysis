@@ -116,6 +116,30 @@ variable "cpu_vm_data_disk_gb" {
   default     = 100
 }
 
+variable "region" {
+  description = "GCP region used for regional VM resource policies."
+  type        = string
+  default     = "us-central1"
+}
+
+variable "enable_vm_auto_stop" {
+  description = "Attach a daily auto-stop schedule policy to provisioned GCE VMs."
+  type        = bool
+  default     = false
+}
+
+variable "vm_stop_schedule" {
+  description = "Cron schedule for stopping VMs automatically (e.g., '0 23 * * *')."
+  type        = string
+  default     = "0 23 * * *"
+}
+
+variable "vm_schedule_time_zone" {
+  description = "IANA time zone for vm_stop_schedule."
+  type        = string
+  default     = "UTC"
+}
+
 variable "labels" {
   description = "Labels applied to VMs and disks."
   type        = map(string)
@@ -125,6 +149,22 @@ variable "labels" {
 locals {
   # C4 machine series requires hyperdisk-balanced (pd-balanced is unsupported).
   cpu_disk_type = startswith(var.cpu_vm_machine_type, "c4-") ? "hyperdisk-balanced" : "pd-balanced"
+}
+
+resource "google_compute_resource_policy" "auto_stop" {
+  count = var.enable_vm_auto_stop && (var.enable_gpu_vm || var.enable_cpu_vm) ? 1 : 0
+
+  name        = "${var.name_prefix}-vm-auto-stop"
+  project     = var.project_id
+  region      = var.region
+  description = "Daily auto-stop schedule for CompCars GCE VMs."
+
+  instance_schedule_policy {
+    vm_stop_schedule {
+      schedule = var.vm_stop_schedule
+    }
+    time_zone = var.vm_schedule_time_zone
+  }
 }
 
 resource "google_compute_disk" "gpu_data" {
@@ -149,6 +189,7 @@ resource "google_compute_instance" "gpu_vm" {
   labels       = merge(var.labels, { role = "stage1-gpu" })
 
   allow_stopping_for_update = true
+  resource_policies         = var.enable_vm_auto_stop ? [google_compute_resource_policy.auto_stop[0].id] : []
 
   boot_disk {
     initialize_params {
@@ -230,6 +271,7 @@ resource "google_compute_instance" "cpu_vm" {
   labels       = merge(var.labels, { role = "stage2-cpu" })
 
   allow_stopping_for_update = true
+  resource_policies         = var.enable_vm_auto_stop ? [google_compute_resource_policy.auto_stop[0].id] : []
 
   boot_disk {
     initialize_params {

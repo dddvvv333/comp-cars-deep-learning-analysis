@@ -61,6 +61,8 @@ class DimensionalityReducer:
         use_incremental: bool = DEFAULT_USE_INCREMENTAL,
         n_jobs: int = DEFAULT_N_JOBS,
         batch_size: int = DEFAULT_REDUCER_BATCH_SIZE,
+        optuna_n_jobs: int = 1,
+        optuna_storage: str | None = None,
     ) -> None:
         """Initialize the dimensionality reducer.
 
@@ -73,6 +75,9 @@ class DimensionalityReducer:
             use_incremental: Use IncrementalPCA for large datasets.
             n_jobs: CPU cores for parallelism (``-1`` uses all minus one).
             batch_size: Batch size for incremental processing.
+            optuna_n_jobs: Parallel Optuna trial workers (default: ``1``).
+            optuna_storage: Optional Optuna RDB storage URL (e.g., SQLite) for
+                resumable sweeps.
         """
         if available_methods is None:
             available_methods = list(DEFAULT_REDUCER_METHODS)
@@ -88,8 +93,11 @@ class DimensionalityReducer:
         self.use_incremental = use_incremental
         self.batch_size = batch_size
         self.n_jobs = n_jobs if n_jobs != -1 else max(1, mp.cpu_count() - 1)
+        self.optuna_n_jobs = max(1, int(optuna_n_jobs))
+        self.optuna_storage = optuna_storage
 
         self.results: dict[str, np.ndarray] = {}
+        self.scores: dict[str, float] = {}
         self.best_params: dict[str, dict[str, Any]] = {}
 
         logger.info(
@@ -278,10 +286,9 @@ class DimensionalityReducer:
         study = optuna.create_study(
             direction="maximize",
             sampler=sampler,
-            pruner=optuna.pruners.MedianPruner(
-                n_startup_trials=8,
-                n_warmup_steps=12,
-            ),
+            study_name=f"reduction_{method}" if self.optuna_storage else None,
+            storage=self.optuna_storage,
+            load_if_exists=bool(self.optuna_storage),
         )
 
         try:
@@ -290,6 +297,7 @@ class DimensionalityReducer:
                 study.optimize(
                     objective,
                     n_trials=self.optimizer_trials,
+                    n_jobs=self.optuna_n_jobs,
                     show_progress_bar=False,
                     catch=(Exception,),
                 )
@@ -354,6 +362,7 @@ class DimensionalityReducer:
                 reduced_embeddings = self.reduce(method)
                 results[method] = reduced_embeddings
                 score = float(silhouette_score(reduced_embeddings, self.labels))
+                self.scores[method] = score
                 log_metrics(
                     {"silhouette_score": score},
                     phase=f"reduction/{method}",
@@ -381,7 +390,11 @@ class DimensionalityReducer:
 
         scores: dict[str, float] = {}
         for method, embeddings in self.results.items():
-            score = float(silhouette_score(embeddings, self.labels))
+            if method in self.scores:
+                score = self.scores[method]
+            else:
+                score = float(silhouette_score(embeddings, self.labels))
+                self.scores[method] = score
             scores[method] = score
             logger.info(f"{method.upper():>8}: {score:.4f}")
         return scores

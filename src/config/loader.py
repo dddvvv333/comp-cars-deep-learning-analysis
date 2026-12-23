@@ -37,6 +37,8 @@ CLUSTERING_ONLY_KEYS: Final[frozenset[str]] = frozenset(
         "generate_visualizations",
         "n_clusters_to_visualize",
         "max_classes_per_cluster_viz",
+        "optuna_n_jobs",
+        "optuna_storage",
     }
 )
 
@@ -66,6 +68,8 @@ TRAINING_ONLY_KEYS: Final[frozenset[str]] = frozenset(
         "patience",
         "gradient_clip_value",
         "use_amp",
+        "amp_dtype",
+        "compile_model",
         "clip_finetuning_phases",
     }
 )

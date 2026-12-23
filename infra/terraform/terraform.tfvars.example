@@ -42,3 +42,13 @@ workbench_machine_type      = "n1-standard-4"
 workbench_enable_gpu        = false
 workbench_accelerator_type  = "NVIDIA_TESLA_T4"
 workbench_accelerator_count = 1
+
+# Optional keyless GitHub Actions WIF (leave empty to skip)
+# github_repository = "dddvvv333/comp-cars-deep-learning-analysis"
+
+# Optional FinOps controls
+enable_vm_auto_stop       = false
+vm_stop_schedule          = "0 23 * * *"
+vm_schedule_time_zone     = "UTC"
+# billing_account_id      = "012345-6789AB-CDEF01"
+monthly_budget_amount_usd = 100

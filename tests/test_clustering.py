@@ -343,3 +343,47 @@ class TestClusterVisualizer:
     def test_package_exports(self, symbol: str) -> None:
         """All public symbols are exported from ``src.clustering``."""
         assert hasattr(clustering_pkg, symbol)
+
+    @pytest.mark.unit
+    def test_metric_caching_and_optuna_storage(self, tmp_path: Path) -> None:
+        """Caches reduction/clustering metrics and supports SQLite Optuna storage."""
+        rng = np.random.default_rng(333)
+        emb = np.vstack(
+            [
+                rng.normal(-2.0, 0.2, size=(12, 4)),
+                rng.normal(2.0, 0.2, size=(12, 4)),
+            ]
+        ).astype(np.float32)
+        labels = np.array([0] * 12 + [1] * 12, dtype=np.int32)
+        db_url = f"sqlite:///{tmp_path / 'optuna.db'}"
+
+        reducer = DimensionalityReducer(
+            emb,
+            labels,
+            seed=333,
+            optimizer_trials=2,
+            available_methods=["pca"],
+            optuna_n_jobs=1,
+            optuna_storage=db_url,
+        )
+        red_results = reducer.reduce_all()
+        assert "pca" in red_results
+        assert "pca" in reducer.scores
+        assert reducer.compare_methods()["pca"] == reducer.scores["pca"]
+
+        analyzer = ClusteringAnalyzer(
+            red_results["pca"],
+            labels,
+            seed=333,
+            optimizer_trials=20,
+            available_methods=["agglomerative"],
+            optuna_n_jobs=1,
+            optuna_storage=db_url,
+        )
+        c_results = analyzer.cluster_all()
+        assert "agglomerative" in c_results
+        assert "agglomerative" in analyzer._metrics_cache
+        df = analyzer.compare_methods()
+        assert len(df) == 1
+        best_method, _ = analyzer.get_best_result()
+        assert best_method == "agglomerative"

@@ -52,6 +52,7 @@ from src.data.transforms import create_standard_transform
 from src.models.clip_model import create_clip_model
 from src.models.metric_learning_losses import create_metric_learning_loss
 from src.models.vision_model import create_vision_model
+from src.utils.io_utils import to_numpy
 from src.utils.json_utils import safe_json_dump
 from src.utils.logging import (
     MetricLogger,
@@ -275,6 +276,10 @@ class FineTuningPipeline:
                 num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
                 pin_memory=self.config.get("pin_memory", DEFAULT_PIN_MEMORY),
             )
+
+        if self.config.get("compile_model", False) and hasattr(torch, "compile"):
+            self.model.model = torch.compile(self.model.model)
+            logger.info("Compiled backbone model with torch.compile")
 
         self.results["model_info"] = self.model.get_model_info()
 
@@ -608,6 +613,7 @@ class FineTuningPipeline:
             early_stopping=early_stopping,
             checkpoint_dir=checkpoint_dir,
             use_amp=self.config.get("use_amp", DEFAULT_USE_AMP),
+            amp_dtype=str(self.config.get("amp_dtype", "float16")),
             gradient_clip_value=self.config.get(
                 "gradient_clip_value", DEFAULT_GRADIENT_CLIP_VALUE
             ),
@@ -701,6 +707,7 @@ class FineTuningPipeline:
                 save_best=bool(phase_params.get("save_best", True)),
                 checkpoint_dir=phase_ckpt_dir,
                 use_amp=use_amp,
+                amp_dtype=str(self.config.get("amp_dtype", "float16")),
                 resume_from=resume_from,
             )
             logger.info(f"Phase {phase_name} complete")
@@ -751,9 +758,15 @@ class FineTuningPipeline:
         safe_json_dump(results_for_json, experiment_dir / "results.json")
 
         if baseline_embeddings is not None:
-            torch.save(baseline_embeddings, experiment_dir / "baseline_embeddings.pt")
+            np.save(
+                experiment_dir / "baseline_embeddings.npy",
+                to_numpy(baseline_embeddings, np.float32),
+            )
         if finetuned_embeddings is not None:
-            torch.save(finetuned_embeddings, experiment_dir / "finetuned_embeddings.pt")
+            np.save(
+                experiment_dir / "finetuned_embeddings.npy",
+                to_numpy(finetuned_embeddings, np.float32),
+            )
         if training_history is not None:
             torch.save(training_history, experiment_dir / "training_history.pt")
         if self.model is not None:

@@ -539,11 +539,12 @@ def log_metrics(
         active = _ACTIVE_METRIC_LOGGER.get()
         if active is not None:
             active._append_jsonl(record)
+            active._write_tensorboard_scalars(record)
     return record
 
 
 class MetricLogger:
-    """Structured ML logger that writes JSONL events to a ``metrics.jsonl`` file.
+    """Structured ML logger writing JSONL events and optional TensorBoard scalars.
 
     Can be used as a context manager to automatically capture module-level
     :func:`log_metrics` calls emitted inside the block.
@@ -554,16 +555,74 @@ class MetricLogger:
         metrics_path: str | Path | None = None,
         *,
         logger: logging.Logger | None = None,
+        tensorboard_dir: str | Path | None = None,
     ) -> None:
         """Initialize the metric logger.
 
         Args:
             metrics_path: Optional path to append structured JSONL records.
             logger: Optional logger used to emit events to standard handlers.
+            tensorboard_dir: Optional directory for TensorBoard event files
+                (defaults to ``AIP_TENSORBOARD_LOG_DIR`` env var when unset).
         """
         self.metrics_path = Path(metrics_path) if metrics_path is not None else None
         self._logger = logger if logger is not None else get_logger(__name__)
+        raw_tb_dir = (
+            tensorboard_dir
+            if tensorboard_dir is not None
+            else os.environ.get("AIP_TENSORBOARD_LOG_DIR")
+        )
+        self.tensorboard_dir = Path(raw_tb_dir) if raw_tb_dir else None
+        self._tb_writer: Any = None
+        self._tb_unavailable = False
         self._ctx_tokens: list[contextvars.Token[MetricLogger | None]] = []
+
+    def _get_tb_writer(self) -> Any:
+        """Lazily construct a TensorBoard ``SummaryWriter`` if available."""
+        if self.tensorboard_dir is None or self._tb_unavailable:
+            return None
+        if self._tb_writer is None:
+            try:
+                from torch.utils.tensorboard import SummaryWriter
+
+                self.tensorboard_dir.mkdir(parents=True, exist_ok=True)
+                self._tb_writer = SummaryWriter(log_dir=str(self.tensorboard_dir))
+            except Exception as exc:
+                self._tb_unavailable = True
+                self._logger.debug(
+                    "TensorBoard logging disabled (%s): %s",
+                    type(exc).__name__,
+                    exc,
+                )
+                return None
+        return self._tb_writer
+
+    def _write_tensorboard_scalars(self, record: Mapping[str, Any]) -> None:
+        """Emit numeric metric entries from ``record`` to TensorBoard."""
+        writer = self._get_tb_writer()
+        if writer is None:
+            return
+        metrics = record.get("metrics")
+        if not isinstance(metrics, Mapping):
+            return
+        phase = record.get("phase")
+        global_step = record.get("step")
+        if global_step is None:
+            global_step = record.get("epoch", 0)
+        for key, value in metrics.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            tag = f"{phase}/{key}" if phase else str(key)
+            writer.add_scalar(tag, float(value), int(global_step))
+
+    def close(self) -> None:
+        """Flush and close the optional TensorBoard writer."""
+        if self._tb_writer is not None:
+            with contextlib.suppress(Exception):
+                self._tb_writer.flush()
+            with contextlib.suppress(Exception):
+                self._tb_writer.close()
+            self._tb_writer = None
 
     def __enter__(self) -> MetricLogger:
         """Activate this metric logger for nested :func:`log_metrics` calls."""
@@ -571,7 +630,8 @@ class MetricLogger:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        """Restore the previously active metric logger."""
+        """Flush optional sinks and restore the previously active logger."""
+        self.close()
         if self._ctx_tokens:
             _ACTIVE_METRIC_LOGGER.reset(self._ctx_tokens.pop())
 
@@ -608,6 +668,7 @@ class MetricLogger:
             _emit_to_active=False,
         )
         self._append_jsonl(record)
+        self._write_tensorboard_scalars(record)
         return record
 
     def log_hyperparams(self, params: Mapping[str, Any]) -> dict[str, Any]:

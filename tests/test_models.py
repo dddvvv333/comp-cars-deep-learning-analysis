@@ -588,3 +588,29 @@ class TestResumableCheckpointingAndClipScheduler:
             resume_from=latest,
         )
         assert len(h2["train_loss"]) == 2
+
+    @pytest.mark.unit
+    def test_resolve_amp_dtype_and_setup_scaler(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """``resolve_amp_dtype`` and ``setup_amp_scaler`` handle fp16/bf16/auto."""
+        from src.models.base import resolve_amp_dtype
+
+        cpu = torch.device("cpu")
+        assert resolve_amp_dtype(cpu, "float16") == torch.float16
+        assert resolve_amp_dtype(cpu, "bfloat16") == torch.bfloat16
+        assert resolve_amp_dtype(cpu, "auto") == torch.float16
+        with pytest.raises(ValueError, match="Unsupported amp_dtype"):
+            resolve_amp_dtype(cpu, "fp8")
+
+        cuda = torch.device("cuda")
+        monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+        assert resolve_amp_dtype(cuda, "auto") == torch.bfloat16
+        enabled_bf16, scaler_bf16 = setup_amp_scaler(cuda, True, amp_dtype="bfloat16")
+        assert enabled_bf16 is True
+        assert scaler_bf16 is None
+
+        monkeypatch.setattr(torch.amp, "GradScaler", lambda *_a, **_kw: "fake_scaler")
+        enabled_fp16, scaler_fp16 = setup_amp_scaler(cuda, True, amp_dtype="float16")
+        assert enabled_fp16 is True
+        assert scaler_fp16 == "fake_scaler"

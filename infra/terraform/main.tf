@@ -47,6 +47,7 @@ module "iam" {
   artifacts_bucket_name      = module.storage.artifacts_bucket_name
   vertex_staging_bucket_name = module.storage.vertex_staging_bucket_name
   enable_cicd_sa             = var.enable_cicd_service_account
+  github_repository          = var.github_repository
 
   depends_on = [module.apis, module.storage]
 }
@@ -55,6 +56,7 @@ module "compute_vms" {
   source = "./modules/compute_vms"
 
   project_id  = var.project_id
+  region      = var.region
   zone        = var.zone
   name_prefix = local.name_prefix
 
@@ -63,6 +65,10 @@ module "compute_vms" {
   artifact_registry_host = "${var.region}-docker.pkg.dev"
   data_bucket_name       = module.storage.data_bucket_name
   artifacts_bucket_name  = module.storage.artifacts_bucket_name
+
+  enable_vm_auto_stop   = var.enable_vm_auto_stop
+  vm_stop_schedule      = var.vm_stop_schedule
+  vm_schedule_time_zone = var.vm_schedule_time_zone
 
   enable_gpu_vm            = var.enable_gpu_vm
   gpu_vm_machine_type      = var.gpu_vm_machine_type
@@ -106,4 +112,13 @@ module "vertex_ai" {
   labels = local.common_labels
 
   depends_on = [module.apis, module.network, module.iam]
+}
+
+module "finops" {
+  source = "./modules/finops"
+
+  project_id                = var.project_id
+  name_prefix               = local.name_prefix
+  billing_account_id        = var.billing_account_id
+  monthly_budget_amount_usd = var.monthly_budget_amount_usd
 }

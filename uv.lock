@@ -105,7 +105,7 @@ wheels = [
 
 [[package]]
 name = "comp-cars-deep-learning-analysis"
-version = "2.3.0"
+version = "2.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "matplotlib" },
@@ -113,16 +113,20 @@ dependencies = [
     { name = "optuna" },
     { name = "pandas" },
     { name = "pillow" },
-    { name = "pytorch-metric-learning" },
     { name = "pyyaml" },
     { name = "scikit-learn" },
     { name = "scipy" },
     { name = "seaborn" },
+    { name = "tqdm" },
+    { name = "umap-learn" },
+]
+
+[package.optional-dependencies]
+train = [
+    { name = "pytorch-metric-learning" },
     { name = "torch" },
     { name = "torchvision" },
-    { name = "tqdm" },
     { name = "transformers" },
-    { name = "umap-learn" },
 ]
 
 [package.dev-dependencies]
@@ -140,17 +144,18 @@ requires-dist = [
     { name = "optuna", specifier = ">=3.4.0" },
     { name = "pandas", specifier = ">=2.0.0" },
     { name = "pillow", specifier = ">=10.0.0" },
-    { name = "pytorch-metric-learning", specifier = ">=2.9.0" },
+    { name = "pytorch-metric-learning", marker = "extra == 'train'", specifier = ">=2.9.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "scikit-learn", specifier = ">=1.7.0" },
     { name = "scipy", specifier = ">=1.11.0" },
     { name = "seaborn", specifier = ">=0.12.0" },
-    { name = "torch", specifier = ">=2.2.0" },
-    { name = "torchvision", specifier = ">=0.17.0" },
+    { name = "torch", marker = "extra == 'train'", specifier = ">=2.2.0" },
+    { name = "torchvision", marker = "extra == 'train'", specifier = ">=0.17.0" },
     { name = "tqdm", specifier = ">=4.65.0" },
-    { name = "transformers", specifier = ">=4.50.0" },
+    { name = "transformers", marker = "extra == 'train'", specifier = ">=4.50.0" },
     { name = "umap-learn", specifier = ">=0.5.0" },
 ]
+provides-extras = ["train"]
 
 [package.metadata.requires-dev]
 dev = [

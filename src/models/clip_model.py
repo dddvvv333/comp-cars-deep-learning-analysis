@@ -28,7 +28,7 @@ from src.config.defaults import (
 )
 from src.utils.logging import get_logger, log_metrics
 
-from .base import setup_amp_scaler, validate_common_model_params
+from .base import resolve_amp_dtype, setup_amp_scaler, validate_common_model_params
 from .metric_learning_losses import CLIPLoss
 
 __all__ = [
@@ -363,6 +363,7 @@ class MultiViewCLIPModel(nn.Module):
         use_amp: bool = DEFAULT_USE_AMP,
         resume_from: str | Path | None = None,
         save_latest: bool = True,
+        amp_dtype: str = "float16",
     ) -> dict[str, list[float]]:
         """Fine-tune the CLIP model.
 
@@ -381,6 +382,7 @@ class MultiViewCLIPModel(nn.Module):
             use_amp: Whether to enable Automatic Mixed Precision.
             resume_from: Optional path to a resumable checkpoint file.
             save_latest: Whether to write ``latest_checkpoint.pth`` each epoch.
+            amp_dtype: Autocast dtype (``'float16'``, ``'bfloat16'``, or ``'auto'``).
 
         Returns:
             Dictionary containing per-epoch loss and recall lists.
@@ -433,7 +435,10 @@ class MultiViewCLIPModel(nn.Module):
                 else save_best
             )
 
-            use_amp, scaler = setup_amp_scaler(self.device, use_amp)
+            use_amp, scaler = setup_amp_scaler(
+                self.device, use_amp, amp_dtype=amp_dtype
+            )
+            resolved_amp_dtype = resolve_amp_dtype(self.device, amp_dtype)
 
             if resume_from is not None:
                 resume_path = Path(resume_from)
@@ -484,6 +489,7 @@ class MultiViewCLIPModel(nn.Module):
                     use_amp=use_amp,
                     scaler=scaler,
                     scheduler=warmup_scheduler,
+                    amp_torch_dtype=resolved_amp_dtype,
                 )
 
                 val_loss, val_recalls = self._validate_epoch(epoch, epochs, temperature)
@@ -600,6 +606,7 @@ class MultiViewCLIPModel(nn.Module):
         use_amp: bool = False,
         scaler: torch.amp.GradScaler | None = None,
         scheduler: Any = None,
+        amp_torch_dtype: torch.dtype = torch.float16,
     ) -> float:
         """Run one training epoch.
 
@@ -611,6 +618,7 @@ class MultiViewCLIPModel(nn.Module):
             use_amp: Whether AMP is active.
             scaler: Optional ``GradScaler`` for AMP.
             scheduler: Optional step-based LR scheduler stepped after each batch.
+            amp_torch_dtype: PyTorch dtype passed to ``torch.amp.autocast``.
 
         Returns:
             Average loss for the epoch.
@@ -626,11 +634,15 @@ class MultiViewCLIPModel(nn.Module):
             leave=False,
         )
         for batch in pbar:
-            images = batch["images"].to(self.device)
+            images = batch["images"].to(self.device, non_blocking=True)
             texts = batch["text_description"]
             optimizer.zero_grad()
 
-            with torch.amp.autocast(device_type=device_type, enabled=use_amp):
+            with torch.amp.autocast(
+                device_type=device_type,
+                dtype=amp_torch_dtype,
+                enabled=use_amp,
+            ):
                 image_embeddings, text_embeddings = self.extract_joint_embeddings(
                     images, texts
                 )
@@ -808,17 +820,16 @@ class MultiViewCLIPModel(nn.Module):
             Dictionary mapping each K to its recall percentage.
         """
         similarity = image_embeddings @ text_embeddings.t()
-        n_samples = len(labels)
+        max_k = min(max(k_values), similarity.shape[1])
+        _, topk_indices = similarity.topk(max_k, dim=1)
+        target_labels = labels.unsqueeze(1)
 
         recalls: dict[int, float] = {}
         for k in k_values:
-            effective_k = min(k, similarity.shape[1])
-            correct = 0
-            for i in range(n_samples):
-                top_k_indices = similarity[i].topk(effective_k).indices
-                if labels[i] in labels[top_k_indices]:
-                    correct += 1
-            recalls[k] = 100.0 * correct / n_samples
+            effective_k = min(k, max_k)
+            topk_labels = labels[topk_indices[:, :effective_k]]
+            hits = (topk_labels == target_labels).any(dim=1).float().mean().item()
+            recalls[k] = hits * 100.0
 
         return recalls
 

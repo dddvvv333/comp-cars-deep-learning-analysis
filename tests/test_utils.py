@@ -108,7 +108,7 @@ class TestIOAndJSONUtils:
         assert isinstance(gen, torch.Generator)
 
         meta = collect_run_metadata()
-        assert meta["package_version"] == "2.3.0"
+        assert meta["package_version"] == "2.4.0"
         assert "python_version" in meta
         assert "platform" in meta
 

@@ -48,7 +48,7 @@ COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY configs/ ./configs/
 
-RUN uv sync --frozen --no-dev \
+RUN uv sync --frozen --extra train --no-dev \
     && chown -R appuser:appuser /app
 
 USER appuser
@@ -61,16 +61,12 @@ CMD ["finetuning", "--help"]
 # ---------------------------------------------------------------------------
 FROM base AS cpu
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml uv.lock README.md ./
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY configs/ ./configs/
 
-RUN uv venv /app/.venv \
-    && uv pip install --no-cache \
-        --index-url https://download.pytorch.org/whl/cpu \
-        "torch>=2.2.0" "torchvision>=0.17.0" \
-    && uv pip install --no-cache . \
+RUN uv sync --frozen --no-dev \
     && chown -R appuser:appuser /app
 
 USER appuser
@@ -85,7 +81,7 @@ FROM gpu AS dev
 
 USER root
 
-RUN uv sync --frozen \
+RUN uv sync --frozen --extra train \
     && chown -R appuser:appuser /app
 
 USER appuser

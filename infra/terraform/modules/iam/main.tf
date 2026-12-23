@@ -29,6 +29,12 @@ variable "enable_cicd_sa" {
   default     = true
 }
 
+variable "github_repository" {
+  description = "Optional GitHub repo (owner/name) to enable keyless Workload Identity Federation."
+  type        = string
+  default     = ""
+}
+
 locals {
   managed_buckets = {
     data           = var.data_bucket_name
@@ -126,6 +132,44 @@ resource "google_service_account_iam_member" "cicd_act_as_workload" {
   member             = "serviceAccount:${google_service_account.cicd[0].email}"
 }
 
+# Optional keyless GitHub Actions Workload Identity Federation (WIF)
+resource "google_iam_workload_identity_pool" "github" {
+  count = var.enable_cicd_sa && var.github_repository != "" ? 1 : 0
+
+  project                   = var.project_id
+  workload_identity_pool_id = "${var.name_prefix}-gh-pool"
+  display_name              = "GitHub Actions Pool (${var.name_prefix})"
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  count = var.enable_cicd_sa && var.github_repository != "" ? 1 : 0
+
+  project                            = var.project_id
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github[0].workload_identity_pool_id
+  workload_identity_pool_provider_id = "github-oidc"
+  display_name                       = "GitHub OIDC"
+
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.actor"      = "assertion.actor"
+    "attribute.repository" = "assertion.repository"
+  }
+
+  attribute_condition = "assertion.repository == '${var.github_repository}'"
+
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "cicd_wif_user" {
+  count = var.enable_cicd_sa && var.github_repository != "" ? 1 : 0
+
+  service_account_id = google_service_account.cicd[0].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github[0].name}/attribute.repository/${var.github_repository}"
+}
+
 output "workload_sa_email" {
   description = "Workload service account email."
   value       = google_service_account.workload.email
@@ -139,4 +183,9 @@ output "workbench_sa_email" {
 output "cicd_sa_email" {
   description = "CI/CD service account email (null if disabled)."
   value       = var.enable_cicd_sa ? google_service_account.cicd[0].email : null
+}
+
+output "wif_provider_name" {
+  description = "GitHub Actions WIF provider resource name (null if disabled)."
+  value       = var.enable_cicd_sa && var.github_repository != "" ? google_iam_workload_identity_pool_provider.github[0].name : null
 }

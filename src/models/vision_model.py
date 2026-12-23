@@ -37,7 +37,7 @@ from src.config.defaults import (
 )
 from src.utils.logging import get_logger, log_metrics
 
-from .base import setup_amp_scaler, validate_common_model_params
+from .base import resolve_amp_dtype, setup_amp_scaler, validate_common_model_params
 
 __all__ = [
     "MultiViewVisionModel",
@@ -396,6 +396,7 @@ class MultiViewVisionModel(nn.Module):
         gradient_clip_value: float | None = None,
         resume_from: str | Path | None = None,
         save_latest: bool = True,
+        amp_dtype: str = "float16",
     ) -> dict[str, list[Any]]:
         """Fine-tune the vision model.
 
@@ -416,6 +417,7 @@ class MultiViewVisionModel(nn.Module):
             gradient_clip_value: Optional maximum gradient norm.
             resume_from: Optional path to a resumable checkpoint file.
             save_latest: Whether to write ``latest_checkpoint.pth`` each epoch.
+            amp_dtype: Autocast dtype (``'float16'``, ``'bfloat16'``, or ``'auto'``).
 
         Returns:
             Dictionary containing per-epoch training and validation history.
@@ -467,7 +469,10 @@ class MultiViewVisionModel(nn.Module):
                 else save_best
             )
 
-            use_amp, scaler = setup_amp_scaler(self.device, use_amp)
+            use_amp, scaler = setup_amp_scaler(
+                self.device, use_amp, amp_dtype=amp_dtype
+            )
+            resolved_amp_dtype = resolve_amp_dtype(self.device, amp_dtype)
 
             if resume_from is not None:
                 resume_path = Path(resume_from)
@@ -519,6 +524,7 @@ class MultiViewVisionModel(nn.Module):
                     use_amp=use_amp,
                     scaler=scaler,
                     gradient_clip_value=gradient_clip_value,
+                    amp_torch_dtype=resolved_amp_dtype,
                 )
 
                 val_loss, val_accuracy, val_recalls = self._validate_epoch(
@@ -687,6 +693,7 @@ class MultiViewVisionModel(nn.Module):
         use_amp: bool = False,
         scaler: torch.amp.GradScaler | None = None,
         gradient_clip_value: float | None = None,
+        amp_torch_dtype: torch.dtype = torch.float16,
     ) -> float:
         """Run one training epoch.
 
@@ -698,6 +705,7 @@ class MultiViewVisionModel(nn.Module):
             use_amp: Whether AMP is active.
             scaler: Optional ``GradScaler`` for AMP.
             gradient_clip_value: Optional maximum gradient norm.
+            amp_torch_dtype: PyTorch dtype passed to ``torch.amp.autocast``.
 
         Returns:
             Average training loss for the epoch.
@@ -716,11 +724,15 @@ class MultiViewVisionModel(nn.Module):
             leave=False,
         ) as pbar:
             for batch in pbar:
-                images = batch["images"].to(self.device)
-                labels = batch["labels"].to(self.device)
+                images = batch["images"].to(self.device, non_blocking=True)
+                labels = batch["labels"].to(self.device, non_blocking=True)
                 optimizer.zero_grad()
 
-                with torch.amp.autocast(device_type=device_type, enabled=use_amp):
+                with torch.amp.autocast(
+                    device_type=device_type,
+                    dtype=amp_torch_dtype,
+                    enabled=use_amp,
+                ):
                     embeddings = self._extract_batch_features(images)
                     if self.objective == "classification":
                         outputs = self.head_layer(embeddings)
@@ -796,8 +808,8 @@ class MultiViewVisionModel(nn.Module):
             ) as pbar,
         ):
             for batch in pbar:
-                images = batch["images"].to(self.device)
-                labels = batch["labels"].to(self.device)
+                images = batch["images"].to(self.device, non_blocking=True)
+                labels = batch["labels"].to(self.device, non_blocking=True)
                 emb = self._extract_batch_features(images)
 
                 if self.objective == "classification":
@@ -821,20 +833,7 @@ class MultiViewVisionModel(nn.Module):
                     total_loss += loss.item()
                     running_emb.append(emb.cpu())
                     running_lbl.append(labels.cpu())
-
-                    if len(running_emb) > 1:
-                        recalls = _compute_batch_recalls(
-                            torch.cat(running_emb, dim=0),
-                            torch.cat(running_lbl, dim=0),
-                        )
-                        pbar.set_postfix(
-                            {
-                                "loss": f"{(total_loss / (pbar.n + 1)):.4f}",
-                                "top1": f"{recalls['top1']:.2f}%",
-                                "top3": f"{recalls['top3']:.2f}%",
-                                "top5": f"{recalls['top5']:.2f}%",
-                            }
-                        )
+                    pbar.set_postfix({"loss": f"{(total_loss / (pbar.n + 1)):.4f}"})
 
         avg_loss = total_loss / len(self.val_loader)
         if self.objective == "classification":

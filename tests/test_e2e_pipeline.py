@@ -140,8 +140,8 @@ def test_end_to_end_stage1_to_stage2_cli(
     for expected in (
         "config.json",
         "results.json",
-        "baseline_embeddings.pt",
-        "finetuned_embeddings.pt",
+        "baseline_embeddings.npy",
+        "finetuned_embeddings.npy",
         "labels.npy",
         "split_metadata.json",
         "run.log",
@@ -153,7 +153,7 @@ def test_end_to_end_stage1_to_stage2_cli(
         assert (stage1_dir / expected).exists(), f"Missing Stage 1 artifact: {expected}"
 
     stage1_results = json.loads((stage1_dir / "results.json").read_text("utf-8"))
-    assert stage1_results["provenance"]["package_version"] == "2.3.0"
+    assert stage1_results["provenance"]["package_version"] == "2.4.0"
 
     cluster_cfg_path = tmp_path / "clustering.yaml"
     cluster_cfg_path.write_text(
@@ -195,6 +195,10 @@ def test_end_to_end_stage1_to_stage2_cli(
         "labels.npy",
         "baseline_embeddings.npy",
         "finetuned_embeddings.npy",
+        "baseline_reduced_embeddings.npz",
+        "baseline_cluster_labels.npz",
+        "finetuned_reduced_embeddings.npz",
+        "finetuned_cluster_labels.npz",
         "run.log",
         "events.jsonl",
         "metrics.jsonl",
@@ -202,7 +206,10 @@ def test_end_to_end_stage1_to_stage2_cli(
         assert (stage2_dir / expected).exists(), f"Missing Stage 2 artifact: {expected}"
 
     stage2_results = json.loads((stage2_dir / "results.json").read_text("utf-8"))
-    assert stage2_results["provenance"]["package_version"] == "2.3.0"
+    assert stage2_results["provenance"]["package_version"] == "2.4.0"
+    assert isinstance(
+        stage2_results["baseline_analysis"]["reduction"]["scores"]["pca"], float
+    )
     metrics_events = [
         json.loads(line)
         for line in (stage2_dir / "metrics.jsonl").read_text("utf-8").splitlines()

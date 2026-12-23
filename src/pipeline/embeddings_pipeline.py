@@ -111,6 +111,8 @@ class EmbeddingsPipeline:
         self.finetuned_info: dict[str, Any] | None = None
         self.baseline_visualizer: ClusterVisualizer | None = None
         self.finetuned_visualizer: ClusterVisualizer | None = None
+        self._phase_reduced_embeddings: dict[str, dict[str, np.ndarray]] = {}
+        self._phase_cluster_labels: dict[str, dict[str, np.ndarray]] = {}
 
         self.results: dict[str, Any] = {
             "config": config.copy(),
@@ -446,6 +448,9 @@ class EmbeddingsPipeline:
         seed = int(self.config.get("seed", DEFAULT_SEED))
         n_jobs = int(self.config.get("n_jobs", DEFAULT_N_JOBS))
 
+        optuna_n_jobs = int(self.config.get("optuna_n_jobs", 1))
+        optuna_storage = self.config.get("optuna_storage")
+
         reducer = DimensionalityReducer(
             embeddings=embeddings,
             labels=labels,
@@ -463,11 +468,14 @@ class EmbeddingsPipeline:
             batch_size=int(
                 self.config.get("reducer_batch_size", DEFAULT_REDUCER_BATCH_SIZE)
             ),
+            optuna_n_jobs=optuna_n_jobs,
+            optuna_storage=optuna_storage,
         )
-        reduction_scores = reducer.reduce_all()
+        reduction_arrays = reducer.reduce_all()
         best_method, best_embeddings = reducer.get_best_result()
+        self._phase_reduced_embeddings[phase] = reduction_arrays
         results["reduction"] = {
-            "scores": reduction_scores,
+            "scores": dict(reducer.scores),
             "best_method": best_method,
             "best_embeddings_shape": list(best_embeddings.shape),
         }
@@ -483,15 +491,24 @@ class EmbeddingsPipeline:
                 "clustering_methods", list(DEFAULT_CLUSTERING_METHODS)
             ),
             n_jobs=n_jobs,
+            optuna_n_jobs=optuna_n_jobs,
+            optuna_storage=optuna_storage,
         )
         clustering_results = clustering.cluster_all()
         if not clustering_results:
             raise ValueError(f"Could not generate clustering results for {phase}")
 
+        self._phase_cluster_labels[phase] = clustering_results
         comparison_df = clustering.compare_methods()
         best_clustering_method, best_cluster_labels = clustering.get_best_result()
         results["clustering"] = {
-            "results": clustering_results,
+            "results": {
+                method: {
+                    "n_clusters": int(len(np.unique(lbls[lbls != -1]))),
+                    "n_noise_points": int(np.sum(lbls == -1)),
+                }
+                for method, lbls in clustering_results.items()
+            },
             "comparison_df": comparison_df.to_dict("records"),
             "best_method": best_clustering_method,
         }
@@ -811,6 +828,21 @@ class EmbeddingsPipeline:
                 experiment_dir / "labels.npy",
                 np.asarray(self.baseline_labels, dtype=np.int64),
             )
+
+        for phase, arrays in self._phase_reduced_embeddings.items():
+            if arrays:
+                reduced_kwds: dict[str, Any] = dict(arrays)
+                np.savez_compressed(
+                    experiment_dir / f"{phase}_reduced_embeddings.npz",
+                    **reduced_kwds,
+                )
+        for phase, label_arrays in self._phase_cluster_labels.items():
+            if label_arrays:
+                label_kwds: dict[str, Any] = dict(label_arrays)
+                np.savez_compressed(
+                    experiment_dir / f"{phase}_cluster_labels.npz",
+                    **label_kwds,
+                )
 
         if (
             "comparison" in self.results
