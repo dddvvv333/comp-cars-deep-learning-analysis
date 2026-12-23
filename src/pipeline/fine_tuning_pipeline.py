@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import warnings
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -62,7 +61,6 @@ from src.utils.logging import (
 )
 from src.utils.reproducibility import collect_run_metadata, seed_everything
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  python-quality:
+    name: Lint, Typecheck & Test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen
+
+      - name: Ruff lint
+        run: uv run ruff check src/ scripts/ tests/
+
+      - name: MyPy typecheck
+        run: uv run mypy src/
+
+      - name: Pytest with coverage
+        run: uv run pytest -q --cov=src --cov-report=term-missing
+
+  infra-and-scripts:
+    name: Scripts, Docker Compose & Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shell script syntax
+        run: bash -n docker/entrypoint.sh scripts/cloud/build_and_push.sh
+
+      - name: Validate docker-compose.yml
+        run: docker compose config --quiet
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive infra/terraform/
+
+      - name: Initialize Terraform (backend disabled)
+        run: terraform -chdir=infra/terraform init -backend=false
+
+      - name: Validate Terraform configuration
+        run: terraform -chdir=infra/terraform validate

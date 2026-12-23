@@ -57,7 +57,7 @@ def load_embedding_array(path: str | Path, dtype: Any = np.float32) -> np.ndarra
     elif suffix in (".pt", ".pth"):
         import torch
 
-        raw = torch.load(file_path, map_location="cpu")
+        raw = torch.load(file_path, map_location="cpu", weights_only=True)
     else:
         raise ValueError(f"Unsupported embedding file format: {file_path.suffix}")
 

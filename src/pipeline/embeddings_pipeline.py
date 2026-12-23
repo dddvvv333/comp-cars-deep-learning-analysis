@@ -10,7 +10,6 @@ output directories. Falls back to reconstructing validation labels from
 from __future__ import annotations
 
 import json
-import warnings
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -53,7 +52,6 @@ from src.utils.logging import (
 )
 from src.utils.reproducibility import collect_run_metadata, seed_everything
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 __all__ = [
@@ -531,7 +529,7 @@ class EmbeddingsPipeline:
             )
             try:
                 visualizer.visualize_best_available_clusters(
-                    n_to_vis, max_classes_per_cluster
+                    n_to_vis, max_classes_per_cluster, save_mode=True
                 )
             except Exception as exc:
                 logger.error(f"Error in adaptive cluster visualization: {exc}")

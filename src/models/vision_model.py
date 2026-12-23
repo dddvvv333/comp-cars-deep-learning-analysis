@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import signal
 import threading
-import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -46,7 +45,6 @@ __all__ = [
     "create_vision_model",
 ]
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 
@@ -474,7 +472,9 @@ class MultiViewVisionModel(nn.Module):
             if resume_from is not None:
                 resume_path = Path(resume_from)
                 if resume_path.exists():
-                    ckpt = torch.load(resume_path, map_location=self.device)
+                    ckpt = torch.load(
+                        resume_path, map_location=self.device, weights_only=True
+                    )
                     self.model.load_state_dict(ckpt["model_state_dict"])
                     self.head_layer.load_state_dict(ckpt["head_layer_state_dict"])
                     if "criterion_state_dict" in ckpt and ckpt["criterion_state_dict"]:
@@ -1003,7 +1003,9 @@ class MultiViewVisionModel(nn.Module):
             raise VisionModelError(f"No checkpoint found at: {model_path}")
 
         try:
-            checkpoint = torch.load(model_path, map_location=self.device)
+            checkpoint = torch.load(
+                model_path, map_location=self.device, weights_only=True
+            )
             self.model.load_state_dict(checkpoint["model_state_dict"])
             self.head_layer.load_state_dict(checkpoint["head_layer_state_dict"])
 

@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-scan-release:
+    name: Build, Scan & Release
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        target: [cpu, gpu]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: meta
+        run: echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Docker image (${{ matrix.target }})
+        run: docker build --target "${{ matrix.target }}" -t "compcars-${{ matrix.target }}:${{ steps.meta.outputs.tag }}" .
+
+      - name: Smoke-test container entrypoint (${{ matrix.target }})
+        run: |
+          if [ "${{ matrix.target }}" = "gpu" ]; then
+            docker run --rm "compcars-gpu:${{ steps.meta.outputs.tag }}" finetuning --help
+          else
+            docker run --rm "compcars-cpu:${{ steps.meta.outputs.tag }}" embeddings --help
+          fi
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "compcars-${{ matrix.target }}:${{ steps.meta.outputs.tag }}"
+          severity: CRITICAL,HIGH
+          exit-code: "0"
+
+      - name: Authenticate to GCP via Workload Identity Federation
+        if: vars.GCP_PROJECT_ID != '' && vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Push image to Artifact Registry
+        if: vars.GCP_PROJECT_ID != '' && vars.GCP_WIF_PROVIDER != '' && vars.GCP_SERVICE_ACCOUNT != ''
+        env:
+          GCP_REGION: ${{ vars.GCP_REGION || 'us-central1' }}
+          AR_REPO: ${{ vars.ARTIFACT_REGISTRY_REPO || 'compcars-docker' }}
+        run: |
+          HOST="${GCP_REGION}-docker.pkg.dev"
+          REMOTE_URI="${HOST}/${{ vars.GCP_PROJECT_ID }}/${AR_REPO}/compcars-${{ matrix.target }}:${{ steps.meta.outputs.tag }}"
+          gcloud auth configure-docker "${HOST}" --quiet
+          docker tag "compcars-${{ matrix.target }}:${{ steps.meta.outputs.tag }}" "${REMOTE_URI}"
+          docker push "${REMOTE_URI}"
+
+  github-release:
+    name: Publish GitHub Release
+    needs: build-scan-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true

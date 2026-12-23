@@ -36,7 +36,6 @@ from src.utils.logging import get_logger, log_metrics
 
 __all__ = ["ClusteringAnalyzer", "fast_purity_calculation"]
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 

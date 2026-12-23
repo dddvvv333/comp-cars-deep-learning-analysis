@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "comp-cars-deep-learning-analysis"
-version = "2.2.1"
+version = "2.3.0"
 description = "Vehicle analysis with deep learning using the CompCars dataset"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -62,14 +62,20 @@ dev = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/diegovega2001/Memoria"
-Documentation = "https://github.com/diegovega2001/Memoria/blob/main/README.md"
-Repository = "https://github.com/diegovega2001/Memoria.git"
-"Bug Tracker" = "https://github.com/diegovega2001/Memoria/issues"
+Homepage = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis"
+Documentation = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis/blob/main/README.md"
+Repository = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis.git"
+"Bug Tracker" = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis/issues"
+
+[project.scripts]
+compcars-train = "scripts.pipeline.finetuning:main"
+compcars-cluster = "scripts.pipeline.embeddings:main"
+compcars-vertex = "scripts.cloud.submit_vertex_job:main"
+compcars-gcs = "src.utils.gcs:_main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src*"]
+include = ["src*", "scripts*"]
 exclude = ["tests*", "experiments*", "results*"]
 
 [tool.setuptools.package-data]
@@ -131,7 +137,6 @@ addopts = [
     "-v",
     "--tb=short",
     "--strict-markers",
-    "--disable-warnings",
     "--color=yes",
 ]
 markers = [

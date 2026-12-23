@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import signal
 import threading
-import warnings
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -38,7 +37,6 @@ __all__ = [
     "create_clip_model",
 ]
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 
@@ -440,7 +438,9 @@ class MultiViewCLIPModel(nn.Module):
             if resume_from is not None:
                 resume_path = Path(resume_from)
                 if resume_path.exists():
-                    ckpt = torch.load(resume_path, map_location=self.device)
+                    ckpt = torch.load(
+                        resume_path, map_location=self.device, weights_only=True
+                    )
                     self.model.load_state_dict(ckpt["model_state_dict"])
                     if "optimizer_state_dict" in ckpt:
                         optimizer.load_state_dict(ckpt["optimizer_state_dict"])
@@ -887,7 +887,9 @@ class MultiViewCLIPModel(nn.Module):
         if not load_path.exists():
             raise FileNotFoundError(f"Checkpoint file not found: {load_path}")
 
-        checkpoint: dict[str, Any] = torch.load(load_path, map_location=self.device)
+        checkpoint: dict[str, Any] = torch.load(
+            load_path, map_location=self.device, weights_only=True
+        )
         self.model.load_state_dict(checkpoint["model_state_dict"])
         logger.info(f"Model loaded from: {load_path}")
         return checkpoint

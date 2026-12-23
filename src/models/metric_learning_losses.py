@@ -7,7 +7,6 @@ bidirectional CLIP contrastive loss, and a factory helper for losses.
 from __future__ import annotations
 
 import math
-import warnings
 from typing import Any
 
 import torch
@@ -33,7 +32,6 @@ __all__ = [
     "create_metric_learning_loss",
 ]
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 

@@ -6,10 +6,19 @@ supporting both pure and mixed clusters.
 
 from __future__ import annotations
 
+import os
 import textwrap
-import warnings
 from pathlib import Path
 from typing import Any
+
+import matplotlib
+
+if (
+    not os.environ.get("MPLBACKEND")
+    and os.name != "nt"
+    and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+):
+    matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -21,7 +30,6 @@ from src.utils.logging import get_logger
 
 __all__ = ["ClusterVisualizer"]
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -675,12 +683,14 @@ class ClusterVisualizer:
         self,
         n_clusters: int = 3,
         max_classes_per_cluster: int = 8,
+        save_mode: bool = False,
     ) -> None:
         """Display pure clusters first, falling back to viable mixed clusters.
 
         Args:
             n_clusters: Number of clusters to display.
             max_classes_per_cluster: Maximum classes allowed in mixed clusters.
+            save_mode: If ``True``, suppress ``plt.show()`` and close the figure.
         """
         pure_clusters = [
             (cid, info)
@@ -698,10 +708,15 @@ class ClusterVisualizer:
             if info["n_unique_models"] <= max_classes_per_cluster
         ]
 
+        fig: plt.Figure | None = None
         if pure_clusters:
-            self.visualize_good_clusters(n_clusters, max_classes_per_cluster)
+            fig = self.visualize_good_clusters(
+                n_clusters, max_classes_per_cluster, save_mode=save_mode
+            )
         elif viable_mixed:
-            self.visualize_mixed_clusters(n_clusters, max_classes_per_cluster)
+            fig = self.visualize_mixed_clusters(
+                n_clusters, max_classes_per_cluster, save_mode=save_mode
+            )
         elif mixed_clusters:
             mixed_clusters.sort(key=lambda x: x[1]["n_unique_models"])
             logger.warning(
@@ -710,6 +725,9 @@ class ClusterVisualizer:
             )
         else:
             logger.warning("No valid clusters to visualize")
+
+        if save_mode and fig is not None:
+            plt.close(fig)
 
     def print_cluster_statistics(self) -> None:
         """Log summary statistics for all analyzed clusters."""

@@ -6,7 +6,6 @@ directory layout, processing images, metadata, and label annotations.
 
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +25,6 @@ from src.utils.logging import get_logger
 
 __all__ = ["CompCarsDatasetError", "DataFrameMaker", "create_compcars_dataset"]
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 

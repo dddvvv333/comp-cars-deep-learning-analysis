@@ -17,5 +17,5 @@ __all__ = [
     "fast_purity_calculation",
 ]
 
-__version__ = "2.2.1"
+__version__ = "2.3.0"
 __author__ = "Diego Vega"

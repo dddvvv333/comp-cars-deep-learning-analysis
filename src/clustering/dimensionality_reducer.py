@@ -32,7 +32,6 @@ from src.utils.logging import get_logger, log_metrics
 
 __all__ = ["DimensionalityReducer"]
 
-warnings.filterwarnings("ignore")
 logger = get_logger(__name__)
 
 
