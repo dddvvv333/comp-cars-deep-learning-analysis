@@ -7,6 +7,9 @@ min_images: 8                           # Minimum images per class
 train_ratio: 0.7                        # Proportion of data for training
 val_ratio: 0.15                         # Proportion of data for validation
 test_ratio: 0.15                        # Proportion of data for testing
+split_strategy: "stratified"            # Options: "stratified", "global"
+dynamic_train_pairing: true             # Re-pair front/rear views each train epoch
+extract_test_embeddings: true           # Export held-out test embeddings for Stage 2
 seed: 333                               # Random seed for reproducibility
 image_size: [224, 224]                  # Target image resolution [H, W]
 grayscale: true                         # Grayscale conversion (true/false)

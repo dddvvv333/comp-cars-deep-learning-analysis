@@ -730,7 +730,7 @@ class TestPipelineCLIs:
         out_dir = tmp_path / "out"
         pipe = EmbeddingsPipeline({"seed": 333}, experiment_name="prov_test")
         res = pipe.run_experiment_dir(ft_dir, output_dir=out_dir, mode="finetuned")
-        assert res["provenance"]["package_version"] == "3.1.0"
+        assert res["provenance"]["package_version"] == "3.2.0"
 
         metrics_lines = [
             json.loads(line)

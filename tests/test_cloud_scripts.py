@@ -149,8 +149,8 @@ class TestSubmitVertexPipeline:
 
         spec = build_vertex_pipeline_spec(
             pipeline_name="cc-pipe",
-            gpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-gpu:3.1.0",
-            cpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-cpu:3.1.0",
+            gpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-gpu:3.2.0",
+            cpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-cpu:3.2.0",
             data_bucket="data-bkt",
             artifacts_bucket="art-bkt",
             experiment_name="clip_demo",

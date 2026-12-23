@@ -692,3 +692,58 @@ class ClusteringAnalyzer:
             )
 
         return pd.DataFrame(summary_data).sort_values("cluster_id")
+
+    @classmethod
+    def evaluate_with_params(
+        cls,
+        embeddings: np.ndarray,
+        true_labels: np.ndarray,
+        method: str,
+        params: dict[str, Any],
+        *,
+        seed: int = DEFAULT_SEED,
+        n_jobs: int = DEFAULT_N_JOBS,
+    ) -> tuple[np.ndarray, dict[str, float]]:
+        """Cluster and evaluate using frozen hyperparameters (no Optuna).
+
+        Safely clamps sample-count-dependent parameters when ``embeddings`` has
+        fewer samples than the split on which ``params`` were selected.
+        """
+        arr = np.asarray(embeddings, dtype=np.float32)
+        labels_arr = np.asarray(true_labels)
+        n_samples = int(arr.shape[0])
+        safe_params = dict(params)
+        clamped: dict[str, Any] = {}
+
+        for key in ("min_samples", "min_cluster_size", "n_clusters"):
+            if key in safe_params:
+                val = int(safe_params[key])
+                limit = (
+                    max(2, n_samples)
+                    if key == "min_cluster_size"
+                    else max(1, n_samples)
+                )
+                if val > limit:
+                    safe_params[key] = limit
+                    clamped[key] = limit
+
+        if clamped:
+            logger.warning(
+                f"Clamped frozen {method.upper()} params for n_samples={n_samples}: "
+                f"{clamped}"
+            )
+
+        instance = cls(
+            embeddings=arr,
+            true_labels=labels_arr,
+            seed=seed,
+            optimizer_trials=0,
+            available_methods=[method],
+            n_jobs=n_jobs,
+        )
+        clusterer = instance._create_clusterer(method, safe_params)
+        cluster_labels: np.ndarray = clusterer.fit_predict(arr)
+        metrics = instance.evaluate_clustering(cluster_labels, method)
+        del clusterer
+        gc.collect()
+        return cluster_labels, metrics

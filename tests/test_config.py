@@ -197,3 +197,16 @@ class TestConfigSchemasAndOverrides:
         assert c_schema["title"] == "ClusteringConfig"
         assert c_schema["properties"]["reducer_methods"]["items"]["type"] == "string"
         assert c_schema["properties"]["optuna_n_jobs"]["minimum"] == 1
+
+        # v3.2.0 fields (#9 and #10)
+        assert t_cfg.split_strategy == "stratified"
+        assert t_cfg.dynamic_train_pairing is True
+        assert t_cfg.extract_test_embeddings is True
+        assert t_schema["properties"]["split_strategy"]["enum"] == [
+            "global",
+            "stratified",
+        ]
+        assert c_cfg.evaluate_test is True
+        assert "evaluate_test" in c_schema["properties"]
+        with pytest.raises(config_pkg.ConfigError, match="split_strategy"):
+            config_pkg.TrainingConfig(split_strategy="random")

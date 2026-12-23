@@ -37,6 +37,10 @@ class ExperimentSummary:
     best_nmi: float | None = None
     best_silhouette: float | None = None
     best_purity: float | None = None
+    test_ari: float | None = None
+    test_nmi: float | None = None
+    test_silhouette: float | None = None
+    test_purity: float | None = None
     package_version: str | None = None
     git_commit: str | None = None
 
@@ -112,6 +116,12 @@ def _summarize_results_file(results_path: Path) -> ExperimentSummary | None:
         red_info = phase.get("reduction", {}) if isinstance(phase, dict) else {}
         clu_info = phase.get("clustering", {}) if isinstance(phase, dict) else {}
         best_row = _extract_best_clustering_row(phase)
+        test_eval = (
+            phase.get("test_evaluation", {}) if isinstance(phase, dict) else {}
+        )
+        test_metrics = (
+            test_eval.get("metrics", {}) if isinstance(test_eval, dict) else {}
+        )
         return ExperimentSummary(
             name=str(raw.get("experiment_name", exp_dir.name)),
             stage="stage2",
@@ -127,6 +137,24 @@ def _summarize_results_file(results_path: Path) -> ExperimentSummary | None:
                 str(clu_info.get("best_method"))
                 if clu_info.get("best_method") is not None
                 else None
+            ),
+            test_ari=(
+                float(test_metrics["adjusted_rand_score"])
+                if "adjusted_rand_score" in test_metrics
+                else None
+            ),
+            test_nmi=(
+                float(test_metrics["normalized_mutual_info"])
+                if "normalized_mutual_info" in test_metrics
+                else None
+            ),
+            test_silhouette=(
+                float(test_metrics["silhouette_score"])
+                if "silhouette_score" in test_metrics
+                else None
+            ),
+            test_purity=(
+                float(test_metrics["purity"]) if "purity" in test_metrics else None
             ),
             best_ari=(
                 float(best_row["adjusted_rand_score"])

@@ -387,3 +387,63 @@ class TestClusterVisualizer:
         assert len(df) == 1
         best_method, _ = analyzer.get_best_result()
         assert best_method == "agglomerative"
+
+    @pytest.mark.unit
+    def test_apply_and_evaluate_with_frozen_params_clamps_small_test(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Frozen val params apply to small test splits without calling Optuna."""
+        import optuna
+
+        def _fail_optuna(*args: object, **kwargs: object) -> None:
+            raise AssertionError("Optuna must not be called for frozen test eval")
+
+        monkeypatch.setattr(optuna, "create_study", _fail_optuna)
+
+        rng = np.random.default_rng(333)
+        emb = np.vstack(
+            [
+                rng.normal(-2.0, 0.1, size=(6, 4)),
+                rng.normal(2.0, 0.1, size=(6, 4)),
+            ]
+        ).astype(np.float32)
+        labels = np.array([0] * 6 + [1] * 6, dtype=np.int32)
+
+        # PCA with n_components > n_features clamps safely.
+        pca_out = DimensionalityReducer.apply_with_params(
+            emb, "pca", {"n_components": 50}, seed=333
+        )
+        assert pca_out.shape == (12, 4)
+
+        # t-SNE with perplexity >= n_samples clamps safely.
+        tsne_out = DimensionalityReducer.apply_with_params(
+            emb, "tsne", {"perplexity": 50.0, "n_components": 2}, seed=333
+        )
+        assert tsne_out.shape == (12, 2)
+
+        # UMAP with oversized n_neighbors/n_components clamps safely.
+        umap_out = DimensionalityReducer.apply_with_params(
+            emb, "umap", {"n_neighbors": 50, "n_components": 20}, seed=333
+        )
+        assert umap_out.shape[0] == 12
+
+        # Clustering with oversized min_cluster_size / n_clusters clamps safely.
+        clu_labels, metrics = ClusteringAnalyzer.evaluate_with_params(
+            pca_out,
+            labels,
+            "agglomerative",
+            {"n_clusters": 2},
+            seed=333,
+        )
+        assert clu_labels.shape == (12,)
+        assert "adjusted_rand_score" in metrics
+        assert metrics["adjusted_rand_score"] == pytest.approx(1.0)
+
+        hdb_labels, _ = ClusteringAnalyzer.evaluate_with_params(
+            pca_out,
+            labels,
+            "hdbscan",
+            {"min_cluster_size": 50, "min_samples": 50},
+            seed=333,
+        )
+        assert hdb_labels.shape == (12,)

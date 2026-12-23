@@ -3,6 +3,19 @@
 All notable changes to this project are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [3.2.0] - 2026-12-23
+
+### Added
+- **Stratified per-class splits & dynamic per-epoch `(front, rear)` pairing (`#10`):**
+  - Added `split_strategy: "stratified" | "global"` (default `"stratified"`) to `CarDataset`, `TrainingConfig`, and `configs/training/*.yaml`. Splits each regular class's per-view image pools proportionally before pairing so zero images cross split boundaries and every regular class appears in `train`/`val`/`test`.
+  - Added `dynamic_train_pairing: bool` (default `true`) and `CarDataset.reshuffle_train_pairs(epoch)` to deterministically re-pair 1-to-1 `(front, rear)` views each training epoch while preserving `class_key` order (for `MPerClassSamplerWrapper`) and keeping `val`/`test` pairs static.
+  - Wired `reshuffle_train_pairs(epoch)` into `VisionModel.finetune()` and `MultiViewCLIPModel.finetune()`, with `share_memory_()` support for multi-worker DataLoaders.
+- **Stage 1 test embedding export & Stage 2 one-shot held-out `test` evaluation (`#9`):**
+  - Added `extract_test_embeddings: bool` (default `true`) to `TrainingConfig` and `FineTuningPipeline` to export `baseline_test_embeddings.npy`, `finetuned_test_embeddings.npy`, `test_labels.npy`, and `test_split_metadata.json`.
+  - Added `DimensionalityReducer.apply_with_params()` and `ClusteringAnalyzer.evaluate_with_params()` to apply frozen `val` hyperparameters on held-out `test` embeddings with zero Optuna re-tuning and safe parameter clamping for small splits.
+  - Added `evaluate_test: bool` (default `true`) to `ClusteringConfig`, `configs/clustering.yaml`, and `EmbeddingsPipeline` to run one-shot `test` evaluation, persist `best_params`, `test_evaluation`, `test_performance_improvement`, and `*_test_reduced_embeddings.npy` / `*_test_cluster_labels.npy`, and gracefully skip on legacy Stage 1 directories without `test` artifacts.
+  - Surfaced `test_ari`, `test_nmi`, `test_silhouette`, and `test_purity` in `src/reporting/experiments.py` (`ExperimentSummary`).
+
 ## [3.1.0] - 2026-12-23
 
 ### Added

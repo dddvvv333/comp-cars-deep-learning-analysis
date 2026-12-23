@@ -12,7 +12,7 @@ Example:
         --stage stage1 \
         --project my-gcp-project \
         --region us-central1 \
-        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:3.1.0 \
+        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:3.2.0 \
         --data-bucket compcars-dev-my-gcp-project-data \
         --artifacts-bucket compcars-dev-my-gcp-project-artifacts \
         --experiment-name resnet50_classification \

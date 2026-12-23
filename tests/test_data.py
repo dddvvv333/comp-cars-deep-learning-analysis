@@ -773,3 +773,103 @@ class TestBugfixRegressions:
         assert not df.empty
         assert all(not Path(p).is_absolute() for p in df["image_path"])
         assert all(p.startswith("image/") for p in df["image_path"])
+
+    @pytest.mark.unit
+    def test_stratified_splits_and_dynamic_train_pairing(
+        self, tmp_path: Path
+    ) -> None:
+        """Stratified splits isolate images per class; train re-pairs per epoch."""
+        from src.data.car_dataset import CarDataset
+
+        rows = []
+        for cls_idx in range(3):
+            for view in ("front", "rear"):
+                for img_idx in range(10):
+                    p = tmp_path / f"c{cls_idx}_{view}_{img_idx}.jpg"
+                    Image.new("RGB", (8, 8), color=(cls_idx * 40, 10, 10)).save(p)
+                    rows.append(
+                        {
+                            "image_name": p.name,
+                            "image_path": str(p),
+                            "released_year": "2020",
+                            "viewpoint": view,
+                            "make": f"Make{cls_idx}",
+                            "model": f"Model{cls_idx}",
+                            "type": "Sedan",
+                        }
+                    )
+        df = pd.DataFrame(rows)
+
+        ds = CarDataset(
+            df=df,
+            views=["front", "rear"],
+            min_images=5,
+            train_ratio=0.7,
+            val_ratio=0.15,
+            test_ratio=0.15,
+            seed=333,
+            include_oneshot_in_test=False,
+            split_strategy="stratified",
+            dynamic_train_pairing=True,
+        )
+
+        # Every regular class appears in all 3 splits with zero image overlap.
+        train_classes = {c for c, _ in ds.train_samples}
+        val_classes = {c for c, _ in ds.val_samples}
+        test_classes = {c for c, _ in ds.test_samples}
+        assert train_classes == val_classes == test_classes
+        assert len(train_classes) == 3
+
+        train_imgs = {p for _, paths in ds.train_samples for p in paths}
+        val_imgs = {p for _, paths in ds.val_samples for p in paths}
+        test_imgs = {p for _, paths in ds.test_samples for p in paths}
+        assert not (train_imgs & val_imgs)
+        assert not (train_imgs & test_imgs)
+        assert not (val_imgs & test_imgs)
+
+        # Re-pairing preserves class order and keeps val/test static.
+        val_before = list(ds.val_samples)
+        test_before = list(ds.test_samples)
+        order_before = [c for c, _ in ds.train_samples]
+        pairs_e0 = [tuple(paths) for _, paths in ds.train_samples]
+
+        ds.reshuffle_train_pairs(1)
+        order_e1 = [c for c, _ in ds.train_samples]
+        pairs_e1 = [tuple(paths) for _, paths in ds.train_samples]
+
+        assert order_e1 == order_before
+        assert pairs_e1 != pairs_e0
+        assert ds.val_samples == val_before
+        assert ds.test_samples == test_before
+
+        # Deterministic for the same epoch.
+        ds.reshuffle_train_pairs(0)
+        reshuffled_e0 = [tuple(paths) for _, paths in ds.train_samples]
+        ds.reshuffle_train_pairs(1)
+        assert [tuple(paths) for _, paths in ds.train_samples] == pairs_e1
+        ds.reshuffle_train_pairs(0)
+        assert [tuple(paths) for _, paths in ds.train_samples] == reshuffled_e0
+
+        stats = ds.get_dataset_statistics()
+        assert stats["split_strategy"] == "stratified"
+        assert stats["dynamic_train_pairing"] is True
+
+        # Disabled dynamic pairing is a no-op.
+        ds_static = CarDataset(
+            df=df,
+            views=["front", "rear"],
+            min_images=5,
+            train_ratio=0.7,
+            val_ratio=0.15,
+            test_ratio=0.15,
+            seed=333,
+            include_oneshot_in_test=False,
+            split_strategy="global",
+            dynamic_train_pairing=False,
+        )
+        static_before = list(ds_static.train_samples)
+        ds_static.reshuffle_train_pairs(5)
+        assert ds_static.train_samples == static_before
+
+        with pytest.raises(ValueError, match="split_strategy"):
+            CarDataset(df=df, views=["front"], split_strategy="invalid")

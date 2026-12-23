@@ -516,6 +516,9 @@ class MultiViewVisionModel(nn.Module):
             last_epoch = max(0, start_epoch - 1)
             for epoch in range(start_epoch, epochs):
                 last_epoch = epoch
+                train_ds = getattr(self.train_loader, "dataset", None)
+                if train_ds is not None and hasattr(train_ds, "reshuffle_train_pairs"):
+                    train_ds.reshuffle_train_pairs(epoch)
                 train_loss = self._train_epoch(
                     criterion,
                     optimizer,

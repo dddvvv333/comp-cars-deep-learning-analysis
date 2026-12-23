@@ -3,7 +3,7 @@ services:
     build:
       context: .
       target: gpu
-    image: compcars-gpu:${IMAGE_TAG:-3.1.0}
+    image: compcars-gpu:${IMAGE_TAG:-3.2.0}
     env_file:
       - path: .env
         required: false
@@ -42,7 +42,7 @@ services:
     build:
       context: .
       target: cpu
-    image: compcars-cpu:${IMAGE_TAG:-3.1.0}
+    image: compcars-cpu:${IMAGE_TAG:-3.2.0}
     env_file:
       - path: .env
         required: false
@@ -73,7 +73,7 @@ services:
     build:
       context: .
       target: dev
-    image: compcars-dev:${IMAGE_TAG:-3.1.0}
+    image: compcars-dev:${IMAGE_TAG:-3.2.0}
     profiles: ["test"]
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

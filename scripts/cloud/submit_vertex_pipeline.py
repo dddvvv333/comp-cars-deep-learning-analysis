@@ -9,8 +9,8 @@ Example:
     python scripts/cloud/submit_vertex_pipeline.py \
         --project my-gcp-project \
         --region us-central1 \
-        --gpu-image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:3.1.0 \
-        --cpu-image-uri us-central1-docker.pkg.dev/proj/repo/compcars-cpu:3.1.0 \
+        --gpu-image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:3.2.0 \
+        --cpu-image-uri us-central1-docker.pkg.dev/proj/repo/compcars-cpu:3.2.0 \
         --data-bucket my-data-bucket \
         --artifacts-bucket my-artifacts-bucket \
         --experiment-name resnet50_classification \
@@ -88,7 +88,7 @@ def build_vertex_pipeline_spec(
 
     return {
         "schemaVersion": "2.1.0",
-        "sdkVersion": "compcars-3.1.0",
+        "sdkVersion": "compcars-3.2.0",
         "pipelineInfo": {
             "name": pipeline_name,
             "description": "CompCars Stage 1 (GPU) -> Stage 2 (CPU) pipeline",

@@ -21,6 +21,9 @@ from .defaults import (
     DEFAULT_CLASS_GRANULARITY,
     DEFAULT_CLUSTERING_METHODS,
     DEFAULT_CLUSTERING_TRIALS,
+    DEFAULT_DYNAMIC_TRAIN_PAIRING,
+    DEFAULT_EVALUATE_TEST,
+    DEFAULT_EXTRACT_TEST_EMBEDDINGS,
     DEFAULT_FINETUNE_CRITERION,
     DEFAULT_FINETUNE_EPOCHS,
     DEFAULT_FINETUNE_OPTIMIZER_TYPE,
@@ -47,6 +50,7 @@ from .defaults import (
     DEFAULT_RESIZE,
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
+    DEFAULT_SPLIT_STRATEGY,
     DEFAULT_TEST_RATIO,
     DEFAULT_TRAIN_RATIO,
     DEFAULT_USE_AMP,
@@ -77,6 +81,7 @@ _VALID_REDUCER_METHODS: frozenset[str] = frozenset({"pca", "umap", "tsne"})
 _VALID_CLUSTERING_METHODS: frozenset[str] = frozenset(
     {"dbscan", "hdbscan", "optics", "agglomerative"}
 )
+_VALID_SPLIT_STRATEGIES: frozenset[str] = frozenset({"stratified", "global"})
 
 
 def _annotation_to_json_type(annotation: Any) -> dict[str, Any]:
@@ -186,6 +191,9 @@ class TrainingConfig:
     train_ratio: float = DEFAULT_TRAIN_RATIO
     val_ratio: float = DEFAULT_VAL_RATIO
     test_ratio: float = DEFAULT_TEST_RATIO
+    split_strategy: str = DEFAULT_SPLIT_STRATEGY
+    dynamic_train_pairing: bool = DEFAULT_DYNAMIC_TRAIN_PAIRING
+    extract_test_embeddings: bool = DEFAULT_EXTRACT_TEST_EMBEDDINGS
     seed: int = DEFAULT_SEED
     image_size: list[int] = field(default_factory=lambda: list(DEFAULT_RESIZE))
     grayscale: bool = DEFAULT_GRAYSCALE
@@ -235,6 +243,11 @@ class TrainingConfig:
             )
         if self.min_images < 2:
             raise ConfigError("min_images must be >= 2.")
+        if self.split_strategy not in _VALID_SPLIT_STRATEGIES:
+            raise ConfigError(
+                f"split_strategy must be one of {sorted(_VALID_SPLIT_STRATEGIES)}, "
+                f"got '{self.split_strategy}'."
+            )
         ratio_sum = self.train_ratio + self.val_ratio + self.test_ratio
         if not math.isclose(ratio_sum, 1.0, abs_tol=1e-5):
             raise ConfigError(
@@ -275,6 +288,7 @@ class TrainingConfig:
         props = schema["properties"]
         props["class_granularity"]["enum"] = sorted(CLASS_GRANULARITY_OPTIONS)
         props["min_images"]["minimum"] = 2
+        props["split_strategy"]["enum"] = sorted(_VALID_SPLIT_STRATEGIES)
         props["batch_size"]["minimum"] = 1
         props["finetune_epochs"]["minimum"] = 1
         props["objective"]["enum"] = sorted(_VALID_OBJECTIVES)
@@ -315,6 +329,7 @@ class ClusteringConfig:
     generate_visualizations: bool = DEFAULT_GENERATE_VISUALIZATIONS
     n_clusters_to_visualize: int = DEFAULT_N_CLUSTERS_TO_VISUALIZE
     max_classes_per_cluster_viz: int = DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ
+    evaluate_test: bool = DEFAULT_EVALUATE_TEST
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

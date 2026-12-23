@@ -27,6 +27,7 @@ from src.config.defaults import (
     DEFAULT_BATCH_SIZE,
     DEFAULT_CLASS_GRANULARITY,
     DEFAULT_DESCRIPTION_INCLUDE,
+    DEFAULT_DYNAMIC_TRAIN_PAIRING,
     DEFAULT_K,
     DEFAULT_MIN_IMAGES,
     DEFAULT_MODEL_TYPE,
@@ -35,6 +36,7 @@ from src.config.defaults import (
     DEFAULT_ONESHOT_RATIO,
     DEFAULT_P,
     DEFAULT_SEED,
+    DEFAULT_SPLIT_STRATEGY,
     DEFAULT_TEST_RATIO,
     DEFAULT_TRAIN_RATIO,
     DEFAULT_TRANSFORM,
@@ -113,6 +115,8 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         include_oneshot_in_test: bool = DEFAULT_ONESHOT,
         oneshot_ratio: float | None = DEFAULT_ONESHOT_RATIO,
         data_root: str | Path | None = None,
+        split_strategy: str = DEFAULT_SPLIT_STRATEGY,
+        dynamic_train_pairing: bool = DEFAULT_DYNAMIC_TRAIN_PAIRING,
     ) -> None:
         """Initialize the vehicle dataset with percentage-based splits.
 
@@ -133,6 +137,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             data_root: Optional root directory used to resolve relative or
                 relocated ``image_path`` entries (falls back to
                 ``COMPCARS_DATA_ROOT`` env var).
+            split_strategy: ``'stratified'`` (per-class, per-view split) or
+                ``'global'`` (legacy global shuffle split).
+            dynamic_train_pairing: Whether to re-pair 1-to-1 views within each
+                class at the start of every training epoch.
 
         Raises:
             CarDatasetError: On configuration or data errors.
@@ -164,6 +172,17 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         self.description_include = description_include
         self.include_oneshot_in_test = include_oneshot_in_test
         self.oneshot_ratio = oneshot_ratio if oneshot_ratio is not None else 1.0
+        if split_strategy not in ("stratified", "global"):
+            raise ValueError(
+                "split_strategy must be 'stratified' or 'global', "
+                f"got '{split_strategy}'"
+            )
+        self.split_strategy = split_strategy
+        self.dynamic_train_pairing = bool(dynamic_train_pairing)
+        self._train_view_pools: dict[Any, dict[str, list[str]]] = {}
+        self._train_class_order: list[Any] = []
+        self._train_epoch: torch.Tensor = torch.tensor(0, dtype=torch.int64)
+        self._cached_train_epoch: int = 0
         raw_data_root = (
             data_root if data_root is not None else os.environ.get("COMPCARS_DATA_ROOT")
         )
@@ -182,8 +201,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         logger.info(f"Configured views: {self.views}")
         logger.info(f"Minimum images per class: {self.min_images}")
         logger.info(
-            f"Splits: train={train_ratio:.1%}, val={val_ratio:.1%}, "
-            f"test={test_ratio:.1%}"
+            f"Splits: strategy={self.split_strategy}, "
+            f"train={train_ratio:.1%}, val={val_ratio:.1%}, "
+            f"test={test_ratio:.1%}, "
+            f"dynamic_train_pairing={self.dynamic_train_pairing}"
         )
         logger.info(
             f"One-shot in test: {'yes' if self.include_oneshot_in_test else 'no'}"
@@ -503,23 +524,131 @@ class CarDataset(Dataset[dict[str, Any] | None]):
 
         raise ValueError(f"Invalid split: {self.current_split}")
 
+    @staticmethod
+    def _split_list_by_ratios(
+        items: list[str],
+        train_ratio: float,
+        val_ratio: float,
+        test_ratio: float,
+        rng: random.Random,
+    ) -> tuple[list[str], list[str], list[str]]:
+        """Split a list of paths deterministically into train/val/test."""
+        shuffled = list(items)
+        rng.shuffle(shuffled)
+        n = len(shuffled)
+        if n == 0:
+            return [], [], []
+
+        n_train = int(n * train_ratio)
+        n_val = int(n * val_ratio)
+        n_test = n - n_train - n_val
+
+        # Guarantee at least 1 sample in each non-zero split when feasible.
+        if n >= 3 and train_ratio > 0 and val_ratio > 0 and test_ratio > 0:
+            counts = [n_train, n_val, n_test]
+            for i in range(3):
+                if counts[i] == 0:
+                    donor = max(range(3), key=lambda j: counts[j])
+                    if counts[donor] > 1:
+                        counts[donor] -= 1
+                        counts[i] += 1
+            n_train, n_val, n_test = counts
+        elif n == 2 and train_ratio > 0 and val_ratio > 0:
+            n_train, n_val, n_test = 1, 1, 0
+
+        return (
+            shuffled[:n_train],
+            shuffled[n_train : n_train + n_val],
+            shuffled[n_train + n_val : n_train + n_val + n_test],
+        )
+
+    def _pair_view_pools(
+        self,
+        class_key: tuple[str, Any] | str,
+        view_pools: dict[str, list[str]],
+        rng: random.Random,
+    ) -> list[tuple[Any, list[str]]]:
+        """Pair per-view image pools into strict 1-to-1 multi-view tuples."""
+        shuffled: dict[str, list[str]] = {}
+        for view in self.views:
+            paths = list(view_pools.get(view, []))
+            if not paths:
+                return []
+            rng.shuffle(paths)
+            shuffled[view] = paths
+
+        min_images = min(len(shuffled[v]) for v in self.views)
+        if min_images == 0:
+            return []
+
+        return [
+            (class_key, [shuffled[v][i] for v in self.views])
+            for i in range(min_images)
+        ]
+
     def _create_data_splits(self) -> None:
         """Create train, validation, and test splits by percentage."""
-        logger.info("Creating percentage-based splits...")
+        logger.info(
+            f"Creating percentage-based splits (strategy={self.split_strategy})..."
+        )
+        rng = random.Random(self.seed)
 
-        all_samples: list[tuple[Any, list[str]]] = []
-        for class_key in self.regular_classes:
-            all_samples.extend(self._create_samples_for_class(class_key))
+        self._train_view_pools = {}
+        if self.split_strategy == "stratified":
+            self.train_samples = []
+            self.val_samples = []
+            self.test_samples = []
+            for class_key in self.regular_classes:
+                view_map = self._class_view_paths.get(class_key, {})
+                train_pool: dict[str, list[str]] = {}
+                val_pool: dict[str, list[str]] = {}
+                test_pool: dict[str, list[str]] = {}
+                for view in self.views:
+                    tr, va, te = self._split_list_by_ratios(
+                        list(view_map.get(view, [])),
+                        self.train_ratio,
+                        self.val_ratio,
+                        self.test_ratio,
+                        rng,
+                    )
+                    train_pool[view] = tr
+                    val_pool[view] = va
+                    test_pool[view] = te
+                self._train_view_pools[class_key] = train_pool
+                self.train_samples.extend(
+                    self._pair_view_pools(class_key, train_pool, rng)
+                )
+                self.val_samples.extend(
+                    self._pair_view_pools(class_key, val_pool, rng)
+                )
+                self.test_samples.extend(
+                    self._pair_view_pools(class_key, test_pool, rng)
+                )
+            rng.shuffle(self.train_samples)
+            rng.shuffle(self.val_samples)
+            rng.shuffle(self.test_samples)
+        else:
+            all_samples: list[tuple[Any, list[str]]] = []
+            for class_key in self.regular_classes:
+                all_samples.extend(self._create_samples_for_class(class_key))
 
-        random.shuffle(all_samples)
+            rng.shuffle(all_samples)
 
-        n_total = len(all_samples)
-        n_train = int(n_total * self.train_ratio)
-        n_val = int(n_total * self.val_ratio)
+            n_total = len(all_samples)
+            n_train = int(n_total * self.train_ratio)
+            n_val = int(n_total * self.val_ratio)
 
-        self.train_samples = all_samples[:n_train]
-        self.val_samples = all_samples[n_train : n_train + n_val]
-        self.test_samples = all_samples[n_train + n_val :]
+            self.train_samples = all_samples[:n_train]
+            self.val_samples = all_samples[n_train : n_train + n_val]
+            self.test_samples = all_samples[n_train + n_val :]
+
+            for class_key, image_paths in self.train_samples:
+                cls_pool = self._train_view_pools.setdefault(class_key, {})
+                for view, path in zip(self.views, image_paths, strict=True):
+                    cls_pool.setdefault(view, []).append(path)
+
+        self._train_class_order = [cls for cls, _ in self.train_samples]
+        self._cached_train_epoch = 0
 
         self.oneshot_samples: list[tuple[Any, list[str]]] = []
         for class_key in self.oneshot_classes:
@@ -527,9 +656,42 @@ class CarDataset(Dataset[dict[str, Any] | None]):
 
         if self.include_oneshot_in_test and self.oneshot_samples:
             n_oneshot = int(len(self.oneshot_samples) * self.oneshot_ratio)
-            selected_oneshot = random.sample(self.oneshot_samples, n_oneshot)
+            selected_oneshot = rng.sample(self.oneshot_samples, n_oneshot)
             self.test_samples.extend(selected_oneshot)
             logger.info(f"Added {n_oneshot} one-shot samples to test set")
+
+    def reshuffle_train_pairs(self, epoch: int) -> None:
+        """Re-pair training views within each class for the given epoch.
+
+        Preserves the exact ``class_key`` at every index in
+        ``self.train_samples`` so ``MPerClassSamplerWrapper`` remains aligned.
+        No-op when ``dynamic_train_pairing`` is disabled.
+        """
+        if not self.dynamic_train_pairing or not self._train_view_pools:
+            return
+        epoch_int = int(epoch)
+        self._train_epoch.fill_(epoch_int)
+        self._rebuild_train_samples_for_epoch(epoch_int)
+
+    def _rebuild_train_samples_for_epoch(self, epoch: int) -> None:
+        """Deterministically rebuild per-class 1-to-1 train pairs for ``epoch``."""
+        rng = random.Random(self.seed + epoch)
+        class_pair_queues: dict[Any, list[list[str]]] = {}
+        for class_key, pool in self._train_view_pools.items():
+            pairs = self._pair_view_pools(class_key, pool, rng)
+            class_pair_queues[class_key] = [paths for _, paths in pairs]
+
+        class_cursors: dict[Any, int] = {}
+        rebuilt: list[tuple[Any, list[str]]] = []
+        for class_key in self._train_class_order:
+            cursor = class_cursors.get(class_key, 0)
+            queue = class_pair_queues.get(class_key, [])
+            if cursor < len(queue):
+                rebuilt.append((class_key, queue[cursor]))
+                class_cursors[class_key] = cursor + 1
+        if len(rebuilt) == len(self.train_samples):
+            self.train_samples = rebuilt
+        self._cached_train_epoch = epoch
 
     def _create_samples_for_class(
         self,
@@ -583,6 +745,8 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         if split not in ("train", "val", "test"):
             raise ValueError(f"split must be 'train', 'val' or 'test', got: '{split}'")
         self.current_split = split
+        if split == "train" and self.dynamic_train_pairing:
+            self._train_epoch.share_memory_()
         logger.debug(f"Dataset switched to '{split}' split")
 
     def get_num_classes_for_training(self) -> int:
@@ -728,6 +892,11 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         Raises:
             ValueError: If a one-shot class is encountered outside the test split.
         """
+        if self.current_split == "train" and self.dynamic_train_pairing:
+            cur_epoch = int(self._train_epoch.item())
+            if cur_epoch != self._cached_train_epoch:
+                self._rebuild_train_samples_for_epoch(cur_epoch)
+
         samples = self.get_current_samples()
         class_key, image_paths = samples[idx]
         label_str = self._format_class_key(class_key)
@@ -797,6 +966,8 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             "class_granularity": self.class_granularity,
             "min_images": self.min_images,
             "seed": self.seed,
+            "split_strategy": self.split_strategy,
+            "dynamic_train_pairing": self.dynamic_train_pairing,
             "description_strategy": {
                 "train": f"detailed ({self.description_include})",
                 "val": "partial (make + type)",

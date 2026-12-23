@@ -33,7 +33,7 @@ def _write_fake_experiments(root: Path) -> tuple[Path, Path]:
                     "baseline_accuracy": 10.0,
                     "finetuned_accuracy": 85.5,
                 },
-                "provenance": {"package_version": "3.1.0", "git_commit": "abc1234"},
+                "provenance": {"package_version": "3.2.0", "git_commit": "abc1234"},
             }
         ),
         encoding="utf-8",
@@ -301,3 +301,37 @@ class TestEmbeddingIndexAndCLI:
         annotate_bars(ax, bars, fmt="{:.1f}%")
         out_png = save_figure(fig, tmp_path / "plots" / "bar.png", dpi=72)
         assert out_png.exists()
+
+    @pytest.mark.unit
+    def test_discover_experiments_includes_test_evaluation_metrics(
+        self, tmp_path: Path
+    ) -> None:
+        """``discover_experiments`` surfaces held-out Stage 2 test metrics."""
+        s2 = tmp_path / "stage2_with_test"
+        s2.mkdir(parents=True)
+        (s2 / "results.json").write_text(
+            json.dumps(
+                {
+                    "experiment_name": "with_test_eval",
+                    "finetuned_analysis": {
+                        "reduction": {"best_method": "pca"},
+                        "clustering": {"best_method": "agglomerative"},
+                        "test_evaluation": {
+                            "metrics": {
+                                "adjusted_rand_score": 0.61,
+                                "normalized_mutual_info": 0.74,
+                                "silhouette_score": 0.52,
+                                "purity": 0.80,
+                            }
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        summaries = discover_experiments(tmp_path)
+        assert len(summaries) == 1
+        assert summaries[0].test_ari == pytest.approx(0.61)
+        assert summaries[0].test_nmi == pytest.approx(0.74)
+        assert summaries[0].test_silhouette == pytest.approx(0.52)
+        assert summaries[0].test_purity == pytest.approx(0.80)

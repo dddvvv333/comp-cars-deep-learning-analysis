@@ -25,6 +25,7 @@ from src.clustering import (
 from src.config.defaults import (
     DEFAULT_CLUSTERING_METHODS,
     DEFAULT_CLUSTERING_TRIALS,
+    DEFAULT_EVALUATE_TEST,
     DEFAULT_GENERATE_VISUALIZATIONS,
     DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ,
     DEFAULT_MIN_IMAGES,
@@ -49,6 +50,7 @@ from src.utils.logging import (
     experiment_log_files,
     get_logger,
     log_context,
+    log_metrics,
 )
 from src.utils.reproducibility import collect_run_metadata, seed_everything
 
@@ -105,6 +107,11 @@ class EmbeddingsPipeline:
         self.baseline_embeddings: np.ndarray | None = None
         self.baseline_labels: np.ndarray | None = None
         self.finetuned_embeddings: np.ndarray | None = None
+        self.baseline_test_embeddings: np.ndarray | None = None
+        self.finetuned_test_embeddings: np.ndarray | None = None
+        self.test_labels: np.ndarray | None = None
+        self.test_class_names: list[str] | None = None
+        self.test_samples: list[Any] | None = None
         self.class_names: list[str] | None = None
         self.val_samples: list[Any] | None = None
         self.baseline_info: dict[str, Any] | None = None
@@ -113,6 +120,8 @@ class EmbeddingsPipeline:
         self.finetuned_visualizer: ClusterVisualizer | None = None
         self._phase_reduced_embeddings: dict[str, dict[str, np.ndarray]] = {}
         self._phase_cluster_labels: dict[str, dict[str, np.ndarray]] = {}
+        self._phase_test_reduced: dict[str, np.ndarray] = {}
+        self._phase_test_cluster_labels: dict[str, np.ndarray] = {}
 
         self.results: dict[str, Any] = {
             "config": config.copy(),
@@ -159,6 +168,21 @@ class EmbeddingsPipeline:
                 "val_samples": int(len(self.baseline_labels)),
                 "source": "labels.npy",
             }
+
+        test_labels_path = exp_dir / "test_labels.npy"
+        if test_labels_path.exists():
+            self.test_labels = np.asarray(np.load(test_labels_path), dtype=np.int64)
+            self.results["dataset_info"]["test_samples"] = int(len(self.test_labels))
+            test_meta_path = exp_dir / "test_split_metadata.json"
+            if test_meta_path.exists():
+                with open(test_meta_path, encoding="utf-8") as file_handle:
+                    test_meta: dict[str, Any] = json.load(file_handle)
+                raw_test_names = test_meta.get("class_names")
+                if isinstance(raw_test_names, list):
+                    self.test_class_names = [str(n) for n in raw_test_names]
+                raw_test_samples = test_meta.get("samples")
+                if isinstance(raw_test_samples, list):
+                    self.test_samples = raw_test_samples
 
         logger.info(
             f"Loaded split metadata from {exp_dir} "
@@ -366,6 +390,23 @@ class EmbeddingsPipeline:
             finetuned_embeddings_path=finetuned_path,
         )
 
+        if load_baseline:
+            baseline_test_path = self._resolve_embedding_file(
+                exp_dir, "baseline_test_embeddings"
+            )
+            if baseline_test_path is not None:
+                self.baseline_test_embeddings = load_embedding_array(
+                    baseline_test_path, np.float32
+                )
+        if load_finetuned:
+            finetuned_test_path = self._resolve_embedding_file(
+                exp_dir, "finetuned_test_embeddings"
+            )
+            if finetuned_test_path is not None:
+                self.finetuned_test_embeddings = load_embedding_array(
+                    finetuned_test_path, np.float32
+                )
+
         if not self.load_split_metadata_from_dir(exp_dir):
             self.create_dataset_for_labels()
 
@@ -474,9 +515,11 @@ class EmbeddingsPipeline:
         reduction_arrays = reducer.reduce_all()
         best_method, best_embeddings = reducer.get_best_result()
         self._phase_reduced_embeddings[phase] = reduction_arrays
+        best_red_params = dict(reducer.best_params.get(best_method, {}))
         results["reduction"] = {
             "scores": dict(reducer.scores),
             "best_method": best_method,
+            "best_params": best_red_params,
             "best_embeddings_shape": list(best_embeddings.shape),
         }
 
@@ -501,6 +544,7 @@ class EmbeddingsPipeline:
         self._phase_cluster_labels[phase] = clustering_results
         comparison_df = clustering.compare_methods()
         best_clustering_method, best_cluster_labels = clustering.get_best_result()
+        best_clu_params = dict(clustering.best_params.get(best_clustering_method, {}))
         results["clustering"] = {
             "results": {
                 method: {
@@ -511,7 +555,65 @@ class EmbeddingsPipeline:
             },
             "comparison_df": comparison_df.to_dict("records"),
             "best_method": best_clustering_method,
+            "best_params": best_clu_params,
         }
+
+        if bool(self.config.get("evaluate_test", DEFAULT_EVALUATE_TEST)):
+            test_emb = (
+                self.baseline_test_embeddings
+                if phase == "baseline"
+                else self.finetuned_test_embeddings
+            )
+            if (
+                test_emb is not None
+                and self.test_labels is not None
+                and len(test_emb) == len(self.test_labels)
+            ):
+                logger.info(
+                    f"Running one-shot held-out test evaluation for {phase} "
+                    f"({len(self.test_labels)} samples) using frozen val params..."
+                )
+                test_reduced = DimensionalityReducer.apply_with_params(
+                    test_emb,
+                    best_method,
+                    best_red_params,
+                    seed=seed,
+                    n_jobs=n_jobs,
+                    use_incremental=bool(
+                        self.config.get("use_incremental", DEFAULT_USE_INCREMENTAL)
+                    ),
+                    batch_size=int(
+                        self.config.get(
+                            "reducer_batch_size", DEFAULT_REDUCER_BATCH_SIZE
+                        )
+                    ),
+                )
+                test_cluster_labels, test_metrics = (
+                    ClusteringAnalyzer.evaluate_with_params(
+                        test_reduced,
+                        self.test_labels,
+                        best_clustering_method,
+                        best_clu_params,
+                        seed=seed,
+                        n_jobs=n_jobs,
+                    )
+                )
+                self._phase_test_reduced[phase] = test_reduced
+                self._phase_test_cluster_labels[phase] = test_cluster_labels
+                results["test_evaluation"] = {
+                    "reduction_method": best_method,
+                    "reduction_params": best_red_params,
+                    "clustering_method": best_clustering_method,
+                    "clustering_params": best_clu_params,
+                    "n_samples": int(len(self.test_labels)),
+                    "metrics": test_metrics,
+                }
+                log_metrics(test_metrics, phase=f"test/{phase}", logger=logger)
+            else:
+                logger.info(
+                    f"Skipping held-out test evaluation for {phase} "
+                    "(test embeddings or labels not present)."
+                )
 
         should_visualize = bool(
             self.config.get("generate_visualizations", DEFAULT_GENERATE_VISUALIZATIONS)
@@ -642,6 +744,28 @@ class EmbeddingsPipeline:
                     }
                 )
             comparison["performance_improvement"] = improvement
+
+        base_test = baseline_analysis.get("test_evaluation", {}).get("metrics")
+        fine_test = finetuned_analysis.get("test_evaluation", {}).get("metrics")
+        if isinstance(base_test, dict) and isinstance(fine_test, dict):
+            comparison["test_performance_improvement"] = {
+                "baseline_ari": float(base_test.get("adjusted_rand_score", 0.0)),
+                "finetuned_ari": float(fine_test.get("adjusted_rand_score", 0.0)),
+                "ari_improvement": float(fine_test.get("adjusted_rand_score", 0.0))
+                - float(base_test.get("adjusted_rand_score", 0.0)),
+                "baseline_nmi": float(base_test.get("normalized_mutual_info", 0.0)),
+                "finetuned_nmi": float(fine_test.get("normalized_mutual_info", 0.0)),
+                "nmi_improvement": float(fine_test.get("normalized_mutual_info", 0.0))
+                - float(base_test.get("normalized_mutual_info", 0.0)),
+                "baseline_silhouette": float(base_test.get("silhouette_score", 0.0)),
+                "finetuned_silhouette": float(fine_test.get("silhouette_score", 0.0)),
+                "silhouette_improvement": float(fine_test.get("silhouette_score", 0.0))
+                - float(base_test.get("silhouette_score", 0.0)),
+                "baseline_purity": float(base_test.get("purity", 0.0)),
+                "finetuned_purity": float(fine_test.get("purity", 0.0)),
+                "purity_improvement": float(fine_test.get("purity", 0.0))
+                - float(base_test.get("purity", 0.0)),
+            }
 
         return comparison
 
@@ -843,6 +967,21 @@ class EmbeddingsPipeline:
                     experiment_dir / f"{phase}_cluster_labels.npz",
                     **label_kwds,
                 )
+        if self.test_labels is not None:
+            np.save(
+                experiment_dir / "test_labels.npy",
+                np.asarray(self.test_labels, dtype=np.int64),
+            )
+        for phase, test_red in self._phase_test_reduced.items():
+            np.save(
+                experiment_dir / f"{phase}_test_reduced_embeddings.npy",
+                np.asarray(test_red, dtype=np.float32),
+            )
+        for phase, test_clu in self._phase_test_cluster_labels.items():
+            np.save(
+                experiment_dir / f"{phase}_test_cluster_labels.npy",
+                np.asarray(test_clu, dtype=np.int32),
+            )
 
         if (
             "comparison" in self.results

@@ -79,5 +79,5 @@ __all__ = [
     "to_numpy",
 ]
 
-__version__ = "3.1.0"
+__version__ = "3.2.0"
 __author__ = "Diego Vega"

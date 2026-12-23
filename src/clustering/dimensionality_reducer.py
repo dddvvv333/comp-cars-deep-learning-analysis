@@ -414,3 +414,75 @@ class DimensionalityReducer:
         scores = self.compare_methods()
         best_method = max(scores.keys(), key=lambda k: scores[k])
         return best_method, self.results[best_method]
+
+    @classmethod
+    def apply_with_params(
+        cls,
+        embeddings: np.ndarray,
+        method: str,
+        params: dict[str, Any],
+        *,
+        seed: int = DEFAULT_SEED,
+        n_jobs: int = DEFAULT_N_JOBS,
+        use_incremental: bool = DEFAULT_USE_INCREMENTAL,
+        batch_size: int = DEFAULT_REDUCER_BATCH_SIZE,
+    ) -> np.ndarray:
+        """Apply unsupervised reduction using frozen hyperparameters (no Optuna).
+
+        Safely clamps sample-count-dependent parameters when ``embeddings`` has
+        fewer samples than the split on which ``params`` were selected.
+        """
+        arr = np.asarray(embeddings, dtype=np.float32)
+        n_samples, n_features = arr.shape
+        safe_params = dict(params)
+        clamped: dict[str, Any] = {}
+
+        if method == "pca":
+            n_comp = int(safe_params.get("n_components", 2))
+            max_comp = max(1, min(n_samples, n_features))
+            if n_comp > max_comp:
+                safe_params["n_components"] = max_comp
+                clamped["n_components"] = max_comp
+        elif method == "tsne":
+            if "perplexity" in safe_params:
+                perp = float(safe_params["perplexity"])
+                max_perp = max(1.0, float(n_samples - 1) / 3.0)
+                if perp >= n_samples:
+                    safe_params["perplexity"] = max_perp
+                    clamped["perplexity"] = max_perp
+        elif method == "umap":
+            if "n_neighbors" in safe_params:
+                nn = int(safe_params["n_neighbors"])
+                max_nn = max(2, n_samples - 1)
+                if nn > max_nn:
+                    safe_params["n_neighbors"] = max_nn
+                    clamped["n_neighbors"] = max_nn
+            if "n_components" in safe_params:
+                nc = int(safe_params["n_components"])
+                max_nc = max(1, n_samples - 2)
+                if nc > max_nc:
+                    safe_params["n_components"] = max_nc
+                    clamped["n_components"] = max_nc
+
+        if clamped:
+            logger.warning(
+                f"Clamped frozen {method.upper()} params for n_samples={n_samples}: "
+                f"{clamped}"
+            )
+
+        dummy_labels = np.zeros(n_samples, dtype=np.int64)
+        instance = cls(
+            embeddings=arr,
+            labels=dummy_labels,
+            seed=seed,
+            optimizer_trials=0,
+            available_methods=[method],
+            n_jobs=n_jobs,
+            use_incremental=use_incremental,
+            batch_size=batch_size,
+        )
+        reducer = instance._create_reducer(method, safe_params)
+        reduced: np.ndarray = reducer.fit_transform(arr)
+        del reducer
+        gc.collect()
+        return reduced

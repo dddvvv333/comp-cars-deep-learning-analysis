@@ -20,6 +20,8 @@ from src.config.defaults import (
     DEFAULT_CLASS_GRANULARITY,
     DEFAULT_CLIP_MODEL_NAME,
     DEFAULT_DESCRIPTION_INCLUDE,
+    DEFAULT_DYNAMIC_TRAIN_PAIRING,
+    DEFAULT_EXTRACT_TEST_EMBEDDINGS,
     DEFAULT_FINETUNE_CRITERION,
     DEFAULT_FINETUNE_EPOCHS,
     DEFAULT_FINETUNE_OPTIMIZER_TYPE,
@@ -37,6 +39,7 @@ from src.config.defaults import (
     DEFAULT_RESIZE,
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
+    DEFAULT_SPLIT_STRATEGY,
     DEFAULT_USE_AMP,
     DEFAULT_USE_AUGMENT,
     DEFAULT_USE_BBOX,
@@ -229,6 +232,10 @@ class FineTuningPipeline:
             include_oneshot_in_test=self.config.get("include_oneshot_in_test", False),
             oneshot_ratio=self.config.get("oneshot_ratio", 0.1),
             data_root=self.config.get("data_root"),
+            split_strategy=self.config.get("split_strategy", DEFAULT_SPLIT_STRATEGY),
+            dynamic_train_pairing=bool(
+                self.config.get("dynamic_train_pairing", DEFAULT_DYNAMIC_TRAIN_PAIRING)
+            ),
         )
 
         logger.info(
@@ -311,11 +318,31 @@ class FineTuningPipeline:
         embeddings: torch.Tensor = self.model.extract_val_embeddings()
         evaluation = self.model.evaluate()
 
-        self.results[result_key] = {
+        result_entry: dict[str, Any] = {
             "embeddings_shape": list(embeddings.shape),
             "evaluation": evaluation,
         }
         self.results[embeddings_key] = embeddings
+
+        extract_test = bool(
+            self.config.get("extract_test_embeddings", DEFAULT_EXTRACT_TEST_EMBEDDINGS)
+        )
+        if (
+            extract_test
+            and self.dataset_dict is not None
+            and len(self.dataset_dict["dataset"].test_samples) > 0
+            and hasattr(self.model, "extract_test_embeddings")
+        ):
+            logger.info(f"Extracting {label} held-out test embeddings...")
+            test_embeddings: torch.Tensor = self.model.extract_test_embeddings()
+            self.results[f"{result_key}_test_embeddings"] = test_embeddings
+            result_entry["test_embeddings_shape"] = list(test_embeddings.shape)
+            logger.info(
+                f"{label.capitalize()} test embeddings extracted: "
+                f"{test_embeddings.shape}"
+            )
+
+        self.results[result_key] = result_entry
 
         logger.info(f"{label.capitalize()} embeddings extracted: {embeddings.shape}")
         if "accuracy" in evaluation:
@@ -749,6 +776,12 @@ class FineTuningPipeline:
         results_for_json = self.results.copy()
         baseline_embeddings = results_for_json.pop("baseline_embeddings", None)
         finetuned_embeddings = results_for_json.pop("finetuned_embeddings", None)
+        baseline_test_embeddings = results_for_json.pop(
+            "baseline_test_embeddings", None
+        )
+        finetuned_test_embeddings = results_for_json.pop(
+            "finetuned_test_embeddings", None
+        )
         training_history = (
             results_for_json["finetuning"].get("training_history")
             if "finetuning" in results_for_json
@@ -767,13 +800,24 @@ class FineTuningPipeline:
                 experiment_dir / "finetuned_embeddings.npy",
                 to_numpy(finetuned_embeddings, np.float32),
             )
+        if baseline_test_embeddings is not None:
+            np.save(
+                experiment_dir / "baseline_test_embeddings.npy",
+                to_numpy(baseline_test_embeddings, np.float32),
+            )
+        if finetuned_test_embeddings is not None:
+            np.save(
+                experiment_dir / "finetuned_test_embeddings.npy",
+                to_numpy(finetuned_test_embeddings, np.float32),
+            )
         if training_history is not None:
             torch.save(training_history, experiment_dir / "training_history.pt")
         if self.model is not None:
             self.model.save_model(experiment_dir / "model.pth")
 
         if self.dataset_dict is not None:
-            split_meta = self.dataset_dict["dataset"].get_split_metadata("val")
+            dataset_obj = self.dataset_dict["dataset"]
+            split_meta = dataset_obj.get_split_metadata("val")
             np.save(experiment_dir / "labels.npy", split_meta["labels"])
             safe_json_dump(
                 {
@@ -783,6 +827,23 @@ class FineTuningPipeline:
                 },
                 experiment_dir / "split_metadata.json",
             )
+            extract_test = bool(
+                self.config.get(
+                    "extract_test_embeddings", DEFAULT_EXTRACT_TEST_EMBEDDINGS
+                )
+            )
+            if extract_test and len(dataset_obj.test_samples) > 0:
+                test_meta = dataset_obj.get_split_metadata("test")
+                np.save(experiment_dir / "test_labels.npy", test_meta["labels"])
+                safe_json_dump(
+                    {
+                        "split": test_meta["split"],
+                        "class_names": test_meta["class_names"],
+                        "samples": test_meta["samples"],
+                        "includes_oneshot": bool(dataset_obj.include_oneshot_in_test),
+                    },
+                    experiment_dir / "test_split_metadata.json",
+                )
 
         if "dataset_stats" in self.results:
             stats_flat: dict[str, Any] = {}
