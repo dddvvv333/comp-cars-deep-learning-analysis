@@ -38,6 +38,8 @@ __all__ = [
     "DEFAULT_GRAYSCALE",
     "DEFAULT_HEAD_LR",
     "DEFAULT_K",
+    "DEFAULT_LOG_FORMAT",
+    "DEFAULT_LOG_LEVEL",
     "DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ",
     "DEFAULT_MIN_IMAGES",
     "DEFAULT_MODEL_NAME",
@@ -84,9 +86,11 @@ __all__ = [
     "GRAYSCALE_STD",
     "IMAGENET_MEAN",
     "IMAGENET_STD",
+    "LOG_FORMAT_OPTIONS",
     "MAKE_MODEL_FILE",
     "MODEL_CONFIGS",
     "MODEL_TYPES",
+    "NOISY_LOGGERS",
     "SUPPORTED_MODEL_ATTRIBUTES",
     "UNKNOWN_TYPE",
     "VIEWPOINT_MAPPING",
@@ -236,6 +240,20 @@ DEFAULT_USE_INCREMENTAL: Final[bool] = True
 DEFAULT_GENERATE_VISUALIZATIONS: Final[bool] = True
 DEFAULT_N_CLUSTERS_TO_VISUALIZE: Final[int] = 3
 DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ: Final[int] = 8
+
+# Logging defaults
+DEFAULT_LOG_LEVEL: Final[str] = "INFO"
+DEFAULT_LOG_FORMAT: Final[str] = "console"
+LOG_FORMAT_OPTIONS: Final[frozenset[str]] = frozenset({"console", "json"})
+NOISY_LOGGERS: Final[tuple[str, ...]] = (
+    "matplotlib",
+    "PIL",
+    "urllib3",
+    "optuna",
+    "transformers",
+    "filelock",
+    "numba",
+)
 
 ERROR_INVALID_MODEL_TYPE: Final[str] = "model_type must be one of: {}"
 ERROR_INVALID_DESCRIPTION: Final[str] = "description_include must be one of: {}"

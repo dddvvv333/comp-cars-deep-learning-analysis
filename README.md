@@ -158,6 +158,10 @@ uv run scripts/pipeline/finetuning.py --config configs/training/clip.yaml
 # 2) Stage 2 — Dimensionality reduction and clustering with Optuna (CPU-VM)
 uv run scripts/pipeline/embeddings.py --config configs/clustering.yaml
 
+# Structured logging (GCP Cloud Logging JSON + optional log file)
+uv run scripts/pipeline/finetuning.py --config configs/training/clip.yaml \
+  --log-level INFO --log-format json --log-file logs/train.log
+
 # 3) Tabular extraction of results (JSON to CSV)
 uv run scripts/extraction/extract_vision_results.py
 uv run scripts/extraction/extract_clip_layers_results.py
@@ -168,6 +172,11 @@ uv run scripts/analysis/analyze_clip_layers.py
 uv run scripts/visualization/visualize_vision_models.py
 uv run scripts/visualization/visualize_clip_layers.py
 ```
+
+**Structured logging & ML metrics (`src.utils.logging`, v2.1.0):**
+- Zero-dependency stdlib logging with console and GCP Cloud Logging-compatible JSON-lines (`timestamp`, `severity`, `message`, `logger`, `module`, `line`, context & extras).
+- Configurable via CLI flags (`--log-level`, `--log-format console|json`, `--log-file`) or environment variables (`LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`).
+- Each Stage 1 and Stage 2 run automatically writes `run.log` (human-readable), `events.jsonl` (structured logs with `stage`/`experiment` context), and `metrics.jsonl` (hyperparameters, epoch/clustering metrics, and summary).
 
 **Running tests:**
 

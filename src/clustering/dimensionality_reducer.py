@@ -7,7 +7,6 @@ optimization focused on preserving clustering structure.
 from __future__ import annotations
 
 import gc
-import logging
 import multiprocessing as mp
 import warnings
 from typing import Any
@@ -29,11 +28,12 @@ from src.config.defaults import (
     DEFAULT_USE_INCREMENTAL,
 )
 from src.utils.io_utils import to_numpy
+from src.utils.logging import get_logger, log_metrics
 
 __all__ = ["DimensionalityReducer"]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 class DimensionalityReducer:
@@ -93,7 +93,7 @@ class DimensionalityReducer:
         self.results: dict[str, np.ndarray] = {}
         self.best_params: dict[str, dict[str, Any]] = {}
 
-        logging.info(
+        logger.info(
             f"DimensionalityReducer initialized: {self.embeddings.shape[0]} samples, "
             f"{self.embeddings.shape[1]} features, {self.n_jobs} CPU cores"
         )
@@ -265,7 +265,7 @@ class DimensionalityReducer:
                 return float(combined_score)
 
             except Exception as exc:
-                logging.debug(f"Trial failed for {method}: {exc}")
+                logger.debug(f"Trial failed for {method}: {exc}")
                 return -1.0
 
         with warnings.catch_warnings():
@@ -295,17 +295,17 @@ class DimensionalityReducer:
                     catch=(Exception,),
                 )
         except KeyboardInterrupt:
-            logging.info(f"Optimization interrupted for {method}")
+            logger.info(f"Optimization interrupted for {method}")
 
         if study.best_value > 0:
-            logging.info(
+            logger.info(
                 f"{method.upper()} optimization: Best score {study.best_value:.4f}"
             )
-            logging.info(f"Best parameters: {study.best_params}")
+            logger.info(f"Best parameters: {study.best_params}")
             best_params: dict[str, Any] = dict(study.best_params)
             return best_params
 
-        logging.warning(f"No valid parameters found for {method}")
+        logger.warning(f"No valid parameters found for {method}")
         return {}
 
     def reduce(
@@ -324,7 +324,7 @@ class DimensionalityReducer:
             2-D NumPy array of reduced embeddings.
         """
         if params is None:
-            logging.info(f"Optimizing parameters for {method.upper()}...")
+            logger.info(f"Optimizing parameters for {method.upper()}...")
             params = self._optimize_parameters(method)
             self.best_params[method] = params
 
@@ -350,15 +350,19 @@ class DimensionalityReducer:
         results: dict[str, np.ndarray] = {}
 
         for method in target_methods:
-            logging.info(f"Processing {method.upper()}...")
+            logger.info(f"Processing {method.upper()}...")
             try:
                 reduced_embeddings = self.reduce(method)
                 results[method] = reduced_embeddings
-                score = silhouette_score(reduced_embeddings, self.labels)
-                logging.info(f"{method.upper()} silhouette score: {score:.4f}")
+                score = float(silhouette_score(reduced_embeddings, self.labels))
+                log_metrics(
+                    {"silhouette_score": score},
+                    phase=f"reduction/{method}",
+                    logger=logger,
+                )
                 gc.collect()
             except Exception as exc:
-                logging.error(f"Error processing {method}: {exc}")
+                logger.error(f"Error processing {method}: {exc}")
                 continue
 
         self.results = results
@@ -380,7 +384,7 @@ class DimensionalityReducer:
         for method, embeddings in self.results.items():
             score = float(silhouette_score(embeddings, self.labels))
             scores[method] = score
-            logging.info(f"{method.upper():>8}: {score:.4f}")
+            logger.info(f"{method.upper():>8}: {score:.4f}")
         return scores
 
     def get_best_result(self) -> tuple[str, np.ndarray]:

@@ -6,7 +6,6 @@ and text components of CLIP.
 """
 
 import hashlib
-import logging
 import warnings
 from pathlib import Path
 from typing import Any
@@ -20,13 +19,11 @@ from scripts.common import (
     extract_class_overlap_info,
     load_json_safe,
 )
+from src.utils.logging import configure_logging, get_logger
 
 warnings.filterwarnings("ignore")
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CLIP_LAYERS_PATH = REPO_ROOT / "results/models/clip/layers_study"
@@ -474,6 +471,7 @@ def main():
     merges results by config key, and writes CSV files to
     ``results/analysis/data/clip_layers/``.
     """
+    configure_logging()
     if not CLIP_LAYERS_PATH.exists():
         logger.error(f"Directory not found: {CLIP_LAYERS_PATH}")
         return

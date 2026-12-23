@@ -8,7 +8,6 @@ one-shot classes, builds textual descriptions for multimodal models, and wraps
 from __future__ import annotations
 
 import copy
-import logging
 import random
 import warnings
 from collections.abc import Iterator
@@ -45,6 +44,7 @@ from src.config.defaults import (
     ERROR_INVALID_MODEL_TYPE,
     MODEL_TYPES,
 )
+from src.utils.logging import get_logger
 
 from .transforms import create_standard_transform
 
@@ -57,7 +57,7 @@ __all__ = [
 ]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 class CarDatasetError(Exception):
@@ -165,15 +165,15 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         random.seed(self.seed)
         np.random.seed(self.seed)
 
-        logging.info(f"Initializing CarDataset with {len(self.df)} records")
-        logging.info(f"Class granularity: {self.class_granularity}")
-        logging.info(f"Configured views: {self.views}")
-        logging.info(f"Minimum images per class: {self.min_images}")
-        logging.info(
+        logger.info(f"Initializing CarDataset with {len(self.df)} records")
+        logger.info(f"Class granularity: {self.class_granularity}")
+        logger.info(f"Configured views: {self.views}")
+        logger.info(f"Minimum images per class: {self.min_images}")
+        logger.info(
             f"Splits: train={train_ratio:.1%}, val={val_ratio:.1%}, "
             f"test={test_ratio:.1%}"
         )
-        logging.info(
+        logger.info(
             f"One-shot in test: {'yes' if self.include_oneshot_in_test else 'no'}"
         )
 
@@ -183,11 +183,11 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         self._build_lookup_indices()
         self._create_data_splits()
 
-        logging.info(
+        logger.info(
             f"Samples - Train: {len(self.train_samples)}, "
             f"Val: {len(self.val_samples)}, Test: {len(self.test_samples)}"
         )
-        logging.info(
+        logger.info(
             f"One-shot classes: {len(self.oneshot_classes)} "
             f"({len(self.oneshot_samples)} samples)"
         )
@@ -281,7 +281,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         Raises:
             CarDatasetError: If no valid views or regular classes are found.
         """
-        logging.info(
+        logger.info(
             f"Identifying classes with granularity '{self.class_granularity}'..."
         )
 
@@ -306,7 +306,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             if all(counts.loc[class_key, available_views] >= 1)
         ]
 
-        logging.info(f"Classes with >= 1 image in all views: {len(valid_classes)}")
+        logger.info(f"Classes with >= 1 image in all views: {len(valid_classes)}")
 
         self.regular_classes: list[Any] = []
         self.oneshot_classes: list[Any] = []
@@ -317,10 +317,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             else:
                 self.oneshot_classes.append(class_key)
 
-        logging.info(
+        logger.info(
             f"Regular classes (>= {self.min_images} imgs): {len(self.regular_classes)}"
         )
-        logging.info(
+        logger.info(
             f"One-shot classes (< {self.min_images} imgs): {len(self.oneshot_classes)}"
         )
 
@@ -346,12 +346,12 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             [self._format_class_key(k) for k in self.regular_classes]
         )
 
-        logging.info(
+        logger.info(
             f"Full LabelEncoder: {len(all_classes)} classes total "
             f"({len(self.regular_classes)} regular + "
             f"{len(self.oneshot_classes)} one-shot)"
         )
-        logging.info(
+        logger.info(
             f"Training LabelEncoder: {len(self.regular_classes)} regular classes"
         )
 
@@ -384,7 +384,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             & (df_filtered["viewpoint"].isin(self.views))
         ].drop("class_key", axis=1)
 
-        logging.info(
+        logger.info(
             f"DataFrame filtered: {initial_size} -> {len(filtered_df)} records"
         )
         return filtered_df
@@ -485,7 +485,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
 
     def _create_data_splits(self) -> None:
         """Create train, validation, and test splits by percentage."""
-        logging.info("Creating percentage-based splits...")
+        logger.info("Creating percentage-based splits...")
 
         all_samples: list[tuple[Any, list[str]]] = []
         for class_key in self.regular_classes:
@@ -509,7 +509,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             n_oneshot = int(len(self.oneshot_samples) * self.oneshot_ratio)
             selected_oneshot = random.sample(self.oneshot_samples, n_oneshot)
             self.test_samples.extend(selected_oneshot)
-            logging.info(f"Added {n_oneshot} one-shot samples to test set")
+            logger.info(f"Added {n_oneshot} one-shot samples to test set")
 
     def _create_samples_for_class(
         self,
@@ -563,7 +563,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         if split not in ("train", "val", "test"):
             raise ValueError(f"split must be 'train', 'val' or 'test', got: '{split}'")
         self.current_split = split
-        logging.debug(f"Dataset switched to '{split}' split")
+        logger.debug(f"Dataset switched to '{split}' split")
 
     def get_num_classes_for_training(self) -> int:
         """Return the number of regular classes used during training.
@@ -675,7 +675,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         try:
             return self._load_sample(idx)
         except Exception as exc:
-            logging.error(f"Error loading sample {idx}: {exc}")
+            logger.error(f"Error loading sample {idx}: {exc}")
             return None
 
     def _load_sample(self, idx: int) -> dict[str, Any]:
@@ -713,7 +713,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
                         img = self.transform(img)
                     images.append(img)
             except Exception as exc:
-                logging.error(f"Error loading image {img_path}: {exc}")
+                logger.error(f"Error loading image {img_path}: {exc}")
                 raise
 
         images_tensor = images[0] if len(images) == 1 else torch.stack(images)
@@ -876,7 +876,7 @@ class MPerClassSamplerWrapper:
             length_before_new_iter=length_before_new_iter,
         )
 
-        logging.info(
+        logger.info(
             f"MPerClassSamplerWrapper: {num_classes} classes, "
             f"{len(self.labels)} samples, m={m}, batch_size={batch_size}"
         )
@@ -916,7 +916,7 @@ def robust_collate_fn(batch: list[dict[str, Any] | None]) -> Any:
         raise RuntimeError("All samples in the batch failed to load")
 
     if len(valid_batch) < len(batch):
-        logging.warning(
+        logger.warning(
             f"Dropped {len(batch) - len(valid_batch)} invalid sample(s) from batch"
         )
 
@@ -1004,7 +1004,7 @@ def create_car_dataset(
             pin_memory=use_pin_memory,
             collate_fn=robust_collate_fn,
         )
-        logging.info(f"Train loader: standard shuffle, batch_size={batch_size}")
+        logger.info(f"Train loader: standard shuffle, batch_size={batch_size}")
     else:
         train_sampler = MPerClassSamplerWrapper(
             base_dataset.train_samples,
@@ -1020,7 +1020,7 @@ def create_car_dataset(
             pin_memory=use_pin_memory,
             collate_fn=robust_collate_fn,
         )
-        logging.info(
+        logger.info(
             f"Train loader: P x K sampling (MPerClassSampler), "
             f"P={p_classes}, K={k_samples}, batch_size={p_classes * k_samples}"
         )
@@ -1049,7 +1049,7 @@ def create_car_dataset(
         collate_fn=robust_collate_fn,
     )
 
-    logging.info(
+    logger.info(
         "Transforms - train: with augmentation | val/test: without augmentation"
     )
 

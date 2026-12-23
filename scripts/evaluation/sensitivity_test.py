@@ -1,7 +1,6 @@
 """One-shot sensitivity evaluation script for vision and CLIP models."""
 
 import json
-import logging
 from pathlib import Path
 
 import numpy as np
@@ -17,14 +16,11 @@ from src.data.car_dataset import create_car_dataset
 from src.data.transforms import create_standard_transform
 from src.models.clip_model import create_clip_model
 from src.models.vision_model import create_vision_model
+from src.utils.logging import configure_logging, get_logger
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 ONESHOT_RATIOS = [0.0, 0.25, 0.5, 0.75, 1.0]
@@ -354,9 +350,10 @@ def run_study():
         df_results = pd.DataFrame(results_summary)
         out_csv = base_out_dir / "oneshot_sensitivity_results.csv"
         df_results.to_csv(out_csv, index=False)
-        logger.info(f"\nCompleted. CSV saved to: {out_csv}")
-        print(df_results)
+        logger.info("Completed. CSV saved to: %s", out_csv)
+        logger.info("\n%s", df_results)
 
 
 if __name__ == "__main__":
+    configure_logging()
     run_study()

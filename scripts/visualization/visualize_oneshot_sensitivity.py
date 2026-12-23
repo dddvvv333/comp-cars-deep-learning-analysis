@@ -12,6 +12,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from src.utils.logging import configure_logging, get_logger
+
+configure_logging()
+logger = get_logger(__name__)
+
 warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -143,14 +148,12 @@ def analyze_json_clusters(json_data):
     }
 
 
-print("=" * 80)
-print("GENERATING VISUALIZATIONS - ONE-SHOT SENSITIVITY ANALYSIS")
-print("=" * 80)
-print()
-print(f"Dataset: {TOTAL_CLASSES} total classes")
-print(f"  - Regular (8 imgs): {TOTAL_REGULAR_CLASSES}")
-print(f"  - One-shot (<8 imgs): {TOTAL_ONESHOT_CLASSES}")
-print()
+logger.info("=" * 80)
+logger.info("GENERATING VISUALIZATIONS - ONE-SHOT SENSITIVITY ANALYSIS")
+logger.info("=" * 80)
+logger.info(f"Dataset: {TOTAL_CLASSES} total classes")
+logger.info(f"  - Regular (8 imgs): {TOTAL_REGULAR_CLASSES}")
+logger.info(f"  - One-shot (<8 imgs): {TOTAL_ONESHOT_CLASSES}")
 
 csv_path = SENSITIVITY_DIR / "oneshot_sensitivity_results.csv"
 df_summary = pd.read_csv(csv_path)
@@ -163,7 +166,7 @@ for _, row in df_summary.iterrows():
     json_filename = row["JSON_File"]
     json_path = SENSITIVITY_DIR / json_filename
 
-    print(f"Processing: {model} - Ratio {ratio}")
+    logger.info(f"Processing: {model} - Ratio {ratio}")
 
     json_data = load_json_data(json_path)
 
@@ -183,14 +186,15 @@ for _, row in df_summary.iterrows():
 df_detailed = pd.DataFrame(detailed_results)
 
 df_detailed.to_csv(PLOTS_DIR / "oneshot_detailed_metrics.csv", index=False)
-print(f"\n Detailed metrics saved in: {PLOTS_DIR / 'oneshot_detailed_metrics.csv'}")
-print()
+logger.info(
+    f"\n Detailed metrics saved in: {PLOTS_DIR / 'oneshot_detailed_metrics.csv'}"
+)
 
 
 models = df_detailed["Model"].unique()
 
 for model in models:
-    print(f"Generating visualizations for: {model}")
+    logger.info(f"Generating visualizations for: {model}")
 
     df_model = df_detailed[df_detailed["Model"] == model].sort_values("Ratio")
 
@@ -373,7 +377,7 @@ for model in models:
     plt.close()
 
 
-print("\nGenerating comparative visualization...")
+logger.info("\nGenerating comparative visualization...")
 
 fig = plt.figure(figsize=(18, 10))
 fig.suptitle(
@@ -518,7 +522,7 @@ plt.savefig(
 plt.close()
 
 
-print("\nGenerating summary table...")
+logger.info("\nGenerating summary table...")
 
 summary_table = []
 for ratio in ONESHOT_RATIOS:
@@ -539,23 +543,19 @@ df_summary_table = pd.DataFrame(summary_table)
 df_summary_table.to_csv(PLOTS_DIR / "oneshot_summary_table.csv", index=False)
 
 
-print()
-print("=" * 80)
-print("VISUALIZATIONS COMPLETED")
-print("=" * 80)
-print(f" Plots saved in: {PLOTS_DIR}")
-print()
-print("Generated files:")
+logger.info("=" * 80)
+logger.info("VISUALIZATIONS COMPLETED")
+logger.info("=" * 80)
+logger.info(f" Plots saved in: {PLOTS_DIR}")
+logger.info("Generated files:")
 for model in models:
     safe_name = model.replace("/", "-").replace(" ", "_")
-    print(f"   oneshot_{safe_name}.png (6 subplots)")
-print("   oneshot_comparative_all_models.png (6 comparative subplots)")
-print("   oneshot_detailed_metrics.csv (complete metrics)")
-print("   oneshot_summary_table.csv (summary table)")
-print()
-print("Summary of one-shot classes by ratio:")
+    logger.info(f"   oneshot_{safe_name}.png (6 subplots)")
+logger.info("   oneshot_comparative_all_models.png (6 comparative subplots)")
+logger.info("   oneshot_detailed_metrics.csv (complete metrics)")
+logger.info("   oneshot_summary_table.csv (summary table)")
+logger.info("Summary of one-shot classes by ratio:")
 for ratio in ONESHOT_RATIOS:
     n_oneshot = get_oneshot_classes_used(ratio)
-    print(f"  - Ratio {ratio:.2f}: {n_oneshot} one-shot classes in test")
-print()
-print("=" * 80)
+    logger.info(f"  - Ratio {ratio:.2f}: {n_oneshot} one-shot classes in test")
+logger.info("=" * 80)

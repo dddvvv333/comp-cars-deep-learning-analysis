@@ -10,7 +10,6 @@ output directories. Falls back to reconstructing validation labels from
 from __future__ import annotations
 
 import json
-import logging
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -46,9 +45,15 @@ from src.config.loader import merge_stage_configs
 from src.data.car_dataset import CarDataset
 from src.utils.io_utils import load_embedding_array, to_numpy
 from src.utils.json_utils import safe_json_dump
+from src.utils.logging import (
+    MetricLogger,
+    experiment_log_files,
+    get_logger,
+    log_context,
+)
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 __all__ = [
     "EmbeddingsPipeline",
@@ -113,7 +118,7 @@ class EmbeddingsPipeline:
             "experiment_name": self.experiment_name,
             "start_time": datetime.now().isoformat(),
         }
-        logging.info(f"Initialized EmbeddingsPipeline: {self.experiment_name}")
+        logger.info(f"Initialized EmbeddingsPipeline: {self.experiment_name}")
 
     def load_split_metadata_from_dir(self, directory: str | Path) -> bool:
         """Load precomputed validation labels and metadata from a directory.
@@ -154,7 +159,7 @@ class EmbeddingsPipeline:
                 "source": "labels.npy",
             }
 
-        logging.info(
+        logger.info(
             f"Loaded split metadata from {exp_dir} "
             f"({len(self.baseline_labels)} samples)"
         )
@@ -175,7 +180,7 @@ class EmbeddingsPipeline:
                 "legacy label reconstruction."
             )
 
-        logging.info("Reconstructing validation labels from dataset DataFrame...")
+        logger.info("Reconstructing validation labels from dataset DataFrame...")
         dataset = CarDataset(
             df=self.df,
             views=self.config.get("views", DEFAULT_VIEWS),
@@ -206,7 +211,7 @@ class EmbeddingsPipeline:
             "num_oneshot_classes": len(dataset.oneshot_classes),
             "source": "legacy_car_dataset",
         }
-        logging.info(f"Labels reconstructed - val samples: {len(dataset.val_samples)}")
+        logger.info(f"Labels reconstructed - val samples: {len(dataset.val_samples)}")
 
     def load_embeddings_from_files(
         self,
@@ -528,7 +533,7 @@ class EmbeddingsPipeline:
                     n_to_vis, max_classes_per_cluster
                 )
             except Exception as exc:
-                logging.error(f"Error in adaptive cluster visualization: {exc}")
+                logger.error(f"Error in adaptive cluster visualization: {exc}")
 
             try:
                 overlap_df = visualizer.get_class_cluster_overlap()
@@ -536,7 +541,7 @@ class EmbeddingsPipeline:
                     overlap_df.to_dict("records") if not overlap_df.empty else []
                 )
             except Exception as exc:
-                logging.warning(f"Could not generate class overlap: {exc}")
+                logger.warning(f"Could not generate class overlap: {exc}")
                 overlap_records = []
 
             results["visualization"] = {
@@ -545,7 +550,7 @@ class EmbeddingsPipeline:
                 "class_cluster_overlap": overlap_records,
             }
 
-        logging.info(
+        logger.info(
             f"Analysis {phase} - Best reduction: {best_method}, "
             f"Best clustering: {best_clustering_method}"
         )
@@ -758,9 +763,9 @@ class EmbeddingsPipeline:
                 n_mixed_clusters=5,
                 n_images_per_cluster=6,
             )
-            logging.info(f"{phase.capitalize()} visualizations saved: {saved_files}")
+            logger.info(f"{phase.capitalize()} visualizations saved: {saved_files}")
         except Exception as exc:
-            logging.warning(f"Could not save {phase} visualizations: {exc}")
+            logger.warning(f"Could not save {phase} visualizations: {exc}")
 
     def save_results(
         self,
@@ -823,7 +828,7 @@ class EmbeddingsPipeline:
             self.finetuned_visualizer, experiment_dir, "finetuned"
         )
 
-        logging.info(f"Results saved to directory: {experiment_dir}")
+        logger.info(f"Results saved to directory: {experiment_dir}")
         return experiment_dir
 
     def run_experiment_dir(
@@ -836,6 +841,9 @@ class EmbeddingsPipeline:
         baseline_results_dir: str | Path | None = None,
     ) -> dict[str, Any]:
         """Run Stage 2 analysis directly from a plain Stage 1 directory.
+
+        Also records structured logs and ML metrics (``run.log``,
+        ``events.jsonl``, and ``metrics.jsonl``) inside the output directory.
 
         Args:
             finetuning_dir: Plain Stage 1 output directory.
@@ -856,40 +864,81 @@ class EmbeddingsPipeline:
                 f"Invalid mode '{mode}'. Expected 'full', 'baseline', or 'finetuned'."
             )
 
-        try:
-            self.load_from_experiment_dir(
-                finetuning_dir,
-                load_baseline=mode in ("full", "baseline"),
-                load_finetuned=mode in ("full", "finetuned"),
+        experiment_dir = (
+            Path(output_dir)
+            if output_dir is not None
+            else Path(save_dir) / self.experiment_name
+        )
+        with (
+            log_context(
+                stage="clustering",
+                experiment=self.experiment_name,
+                mode=mode,
+            ),
+            experiment_log_files(experiment_dir),
+        ):
+            metric_logger = MetricLogger(
+                experiment_dir / "metrics.jsonl", logger=logger
             )
-            if mode in ("full", "baseline"):
-                self.analyze_baseline_embeddings()
-            if mode in ("full", "finetuned"):
-                self.analyze_finetuned_embeddings()
-
-            if mode == "full":
-                self.compare_results()
-            elif mode == "finetuned" and baseline_results_dir is not None:
-                candidate = Path(baseline_results_dir)
-                results_file = (
-                    candidate / "results.json" if candidate.is_dir() else candidate
+            metric_logger.log_hyperparams(self.config)
+            try:
+                self.load_from_experiment_dir(
+                    finetuning_dir,
+                    load_baseline=mode in ("full", "baseline"),
+                    load_finetuned=mode in ("full", "finetuned"),
                 )
-                if results_file.exists():
-                    self.compare_with_saved_baseline(results_file)
+                if mode in ("full", "baseline"):
+                    self.analyze_baseline_embeddings()
+                if mode in ("full", "finetuned"):
+                    self.analyze_finetuned_embeddings()
 
-            saved_dir = self.save_results(
-                save_dir=save_dir,
-                output_dir=output_dir,
-                analysis_type="finetuned_only" if mode == "finetuned" else mode,
-            )
-            self.results["saved_to"] = str(saved_dir)
-            return self.results
-        except EmbeddingsPipelineError as exc:
-            self.results["error"] = str(exc)
-            raise
-        except Exception as exc:
-            self.results["error"] = str(exc)
-            raise EmbeddingsPipelineError(f"Error in {mode} analysis: {exc}") from exc
+                if mode == "full":
+                    self.compare_results()
+                elif mode == "finetuned" and baseline_results_dir is not None:
+                    candidate = Path(baseline_results_dir)
+                    results_file = (
+                        candidate / "results.json" if candidate.is_dir() else candidate
+                    )
+                    if results_file.exists():
+                        self.compare_with_saved_baseline(results_file)
+
+                summary_metrics: dict[str, Any] = {}
+                if (
+                    "comparison" in self.results
+                    and "performance_improvement" in self.results["comparison"]
+                ):
+                    summary_metrics = dict(
+                        self.results["comparison"]["performance_improvement"]
+                    )
+                else:
+                    phase_key = "baseline" if mode == "baseline" else "finetuned"
+                    phase_data = self.results.get(phase_key, {})
+                    if isinstance(phase_data, dict):
+                        summary_metrics = {
+                            "mode": mode,
+                            "best_reduction": phase_data.get("best_reduction"),
+                            "best_clustering": phase_data.get("best_clustering"),
+                        }
+                if summary_metrics:
+                    metric_logger.log_summary(summary_metrics)
+
+                saved_dir = self.save_results(
+                    save_dir=save_dir,
+                    output_dir=output_dir,
+                    analysis_type="finetuned_only" if mode == "finetuned" else mode,
+                )
+                self.results["saved_to"] = str(saved_dir)
+                return self.results
+            except EmbeddingsPipelineError as exc:
+                self.results["error"] = str(exc)
+                logger.error(f"Error in {mode} analysis: {exc}")
+                raise
+            except Exception as exc:
+                self.results["error"] = str(exc)
+                logger.error(f"Error in {mode} analysis: {exc}")
+                raise EmbeddingsPipelineError(
+                    f"Error in {mode} analysis: {exc}"
+                ) from exc
 
     def _ensure_labels_for_files(self, labels_path: str | Path | None) -> None:
         """Ensure labels are loaded either from disk or via legacy DataFrame."""

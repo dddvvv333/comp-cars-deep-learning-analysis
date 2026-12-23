@@ -6,7 +6,6 @@ supporting both pure and mixed clusters.
 
 from __future__ import annotations
 
-import logging
 import textwrap
 import warnings
 from pathlib import Path
@@ -18,11 +17,12 @@ import pandas as pd
 from matplotlib import image as mpimg
 
 from src.utils.io_utils import to_numpy
+from src.utils.logging import get_logger
 
 __all__ = ["ClusterVisualizer"]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -84,7 +84,7 @@ class ClusterVisualizer:
             else label_encoder
         )
 
-        logging.info(
+        logger.info(
             f"ClusterVisualizer initialized: {len(self.embeddings)} embeddings, "
             f"{len(np.unique(self.cluster_labels))} clusters"
         )
@@ -157,7 +157,7 @@ class ClusterVisualizer:
         self.class_cluster_map = class_cluster_map
         n_pure = sum(1 for info in cluster_info.values() if info["is_pure"])
         n_mixed = sum(1 for info in cluster_info.values() if info["is_mixed"])
-        logging.info(
+        logger.info(
             f"Clusters analyzed: {len(cluster_info)} ({n_pure} pure, {n_mixed} mixed)"
         )
         return cluster_info
@@ -233,7 +233,7 @@ class ClusterVisualizer:
 
             return img_np
         except Exception as exc:
-            logging.warning(f"Error converting image: {exc}")
+            logger.warning(f"Error converting image: {exc}")
             return None
 
     def _load_image_from_path(self, image_path: str) -> np.ndarray | None:
@@ -255,7 +255,7 @@ class ClusterVisualizer:
             image: np.ndarray = mpimg.imread(img_path)
             return image
         except Exception as exc:
-            logging.warning(f"Error loading image from {image_path}: {exc}")
+            logger.warning(f"Error loading image from {image_path}: {exc}")
             return None
 
     def _setup_figure_style(self, fig: plt.Figure) -> None:
@@ -387,7 +387,7 @@ class ClusterVisualizer:
                 img = images[0] if isinstance(images, list) else images
                 img_np = self._to_numpy_image(img)
         except Exception as exc:
-            logging.debug(f"val_samples load failed: {exc}")
+            logger.debug(f"val_samples load failed: {exc}")
         return img_np
 
     def _plot_clusters_row(
@@ -413,13 +413,13 @@ class ClusterVisualizer:
             Generated matplotlib Figure, or ``None`` when nothing to plot.
         """
         if not clusters:
-            logging.warning("No clusters to display")
+            logger.warning("No clusters to display")
             return None
 
         n_rows = len(clusters)
         n_cols = max((len(lst) for lst in indices_per_cluster), default=0)
         if n_cols == 0:
-            logging.warning("No images to display")
+            logger.warning("No images to display")
             return None
 
         fig_width = max(14, n_cols * 2.2)
@@ -468,7 +468,7 @@ class ClusterVisualizer:
                             spine.set_edgecolor(self._PALETTE["line"])
                             spine.set_linewidth(0.5)
                 except Exception as exc:
-                    logging.warning(
+                    logger.warning(
                         f"Error displaying image for cluster {cid} position {c}: {exc}"
                     )
                     axes[r][c].text(
@@ -558,7 +558,7 @@ class ClusterVisualizer:
                 zorder=2,
             )
 
-        logging.info(f"Render complete: {images_loaded}/{total_attempts} images loaded")
+        logger.info(f"Render complete: {images_loaded}/{total_attempts} images loaded")
         if not save_mode:
             plt.show()
         return fig
@@ -585,7 +585,7 @@ class ClusterVisualizer:
             if info["is_pure"]
         ]
         if not pure_clusters:
-            logging.warning("No pure clusters found")
+            logger.warning("No pure clusters found")
             return None
 
         pure_clusters.sort(key=lambda x: x[1]["size"], reverse=True)
@@ -642,10 +642,10 @@ class ClusterVisualizer:
                 if info["is_mixed"]
             ]
             if not all_mixed:
-                logging.warning("No mixed clusters found")
+                logger.warning("No mixed clusters found")
             else:
                 all_mixed.sort(key=lambda x: x[1]["n_unique_models"], reverse=True)
-                logging.warning(
+                logger.warning(
                     f"No mixed clusters with <= {max_classes_per_cluster} classes. "
                     f"Largest cluster has {all_mixed[0][1]['n_unique_models']} classes."
                 )
@@ -704,18 +704,18 @@ class ClusterVisualizer:
             self.visualize_mixed_clusters(n_clusters, max_classes_per_cluster)
         elif mixed_clusters:
             mixed_clusters.sort(key=lambda x: x[1]["n_unique_models"])
-            logging.warning(
+            logger.warning(
                 f"Cannot visualize: all clusters have > {max_classes_per_cluster} "
                 f"classes. Minimum found: {mixed_clusters[0][1]['n_unique_models']}."
             )
         else:
-            logging.warning("No valid clusters to visualize")
+            logger.warning("No valid clusters to visualize")
 
     def print_cluster_statistics(self) -> None:
         """Log summary statistics for all analyzed clusters."""
         total_clusters = len(self.cluster_analysis)
         if total_clusters == 0:
-            logging.warning("No clusters to analyze")
+            logger.warning("No clusters to analyze")
             return
 
         pure_clusters = sum(
@@ -731,20 +731,20 @@ class ClusterVisualizer:
         entropies = [info["entropy"] for info in self.cluster_analysis.values()]
         sizes = [info["size"] for info in self.cluster_analysis.values()]
 
-        logging.info(f"Total clusters: {total_clusters}")
+        logger.info(f"Total clusters: {total_clusters}")
         pure_pct = pure_clusters / total_clusters * 100
         dom_pct = dominant_clusters / total_clusters * 100
         mix_pct = mixed_clusters / total_clusters * 100
-        logging.info(f"Pure clusters: {pure_clusters} ({pure_pct:.1f}%)")
-        logging.info(f"Dominant clusters: {dominant_clusters} ({dom_pct:.1f}%)")
-        logging.info(f"Mixed clusters: {mixed_clusters} ({mix_pct:.1f}%)")
-        logging.info(
+        logger.info(f"Pure clusters: {pure_clusters} ({pure_pct:.1f}%)")
+        logger.info(f"Dominant clusters: {dominant_clusters} ({dom_pct:.1f}%)")
+        logger.info(f"Mixed clusters: {mixed_clusters} ({mix_pct:.1f}%)")
+        logger.info(
             f"Average purity: {np.mean(purities):.3f} +/- {np.std(purities):.3f}"
         )
-        logging.info(
+        logger.info(
             f"Average entropy: {np.mean(entropies):.3f} +/- {np.std(entropies):.3f}"
         )
-        logging.info(f"Average size: {np.mean(sizes):.1f} +/- {np.std(sizes):.1f}")
+        logger.info(f"Average size: {np.mean(sizes):.1f} +/- {np.std(sizes):.1f}")
 
     def get_class_cluster_overlap(self) -> pd.DataFrame:
         """Return classes that appear in more than one cluster.
@@ -819,7 +819,7 @@ class ClusterVisualizer:
                 plt.close(fig)
                 saved_files["good_clusters"] = pure_path
         except Exception as exc:
-            logging.warning(f"Could not save pure clusters: {exc}")
+            logger.warning(f"Could not save pure clusters: {exc}")
 
         try:
             fig = self.visualize_mixed_clusters(
@@ -833,6 +833,6 @@ class ClusterVisualizer:
                 plt.close(fig)
                 saved_files["mixed_clusters"] = mixed_path
         except Exception as exc:
-            logging.warning(f"Could not save mixed clusters: {exc}")
+            logger.warning(f"Could not save mixed clusters: {exc}")
 
         return saved_files

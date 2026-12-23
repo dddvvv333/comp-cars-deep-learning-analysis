@@ -17,7 +17,6 @@ os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
 os.environ["NUMEXPR_NUM_THREADS"] = "1"
 
 import argparse
-import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -28,8 +27,13 @@ import pandas as pd
 from scripts.common import resolve_repo_path
 from src.config.loader import load_clustering_config
 from src.pipeline.embeddings_pipeline import create_embeddings_pipeline
+from src.utils.logging import (
+    add_logging_arguments,
+    configure_logging_from_args,
+    get_logger,
+)
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 DEFAULT_MODELS: tuple[str, ...] = (
     "resnet50",
@@ -362,6 +366,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Recompute batch outputs even when results already exist.",
     )
+    add_logging_arguments(parser)
     return parser
 
 
@@ -374,11 +379,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         Process exit code (``0`` on success, ``1`` on failure).
     """
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
     args = build_parser().parse_args(argv)
+    configure_logging_from_args(args)
 
     try:
         config_path = resolve_repo_path(args.config)

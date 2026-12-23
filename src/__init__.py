@@ -8,7 +8,7 @@ Subpackages:
     models: Vision, CLIP, and metric-learning model components (Stage 1).
     clustering: Dimensionality reduction, clustering, and visualization (Stage 2).
     pipeline: Stage 1 (GPU training/extraction) and Stage 2 (CPU clustering).
-    utils: Pure I/O, array conversion, and JSON serialization helpers.
+    utils: Pure I/O, array conversion, JSON serialization, and logging helpers.
 """
 
 from __future__ import annotations
@@ -47,6 +47,13 @@ from .pipeline import (
     create_embeddings_pipeline,
     create_finetuning_pipeline,
 )
+from .utils import (
+    MetricLogger,
+    configure_logging,
+    get_logger,
+    log_context,
+    log_metrics,
+)
 
 __all__ = [
     "CarDataset",
@@ -57,11 +64,13 @@ __all__ = [
     "DimensionalityReducer",
     "EmbeddingsPipeline",
     "FineTuningPipeline",
+    "MetricLogger",
     "MultiViewCLIPModel",
     "MultiViewVisionModel",
     "TransformConfig",
     "clustering",
     "config",
+    "configure_logging",
     "create_car_dataset",
     "create_clip_model",
     "create_embeddings_pipeline",
@@ -69,16 +78,19 @@ __all__ = [
     "create_standard_transform",
     "create_vision_model",
     "data",
+    "get_logger",
     "load_clustering_config",
     "load_training_config",
     "load_yaml_config",
+    "log_context",
+    "log_metrics",
     "merge_stage_configs",
     "models",
     "pipeline",
     "utils",
 ]
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __author__ = "Diego Vega"
 __email__ = "diegovega2000@live.com"
 __description__ = "Vehicle analysis with deep learning using the CompCars dataset"

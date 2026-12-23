@@ -7,7 +7,6 @@ pipelines with optional augmentation and bounding-box cropping support.
 from __future__ import annotations
 
 import ast
-import logging
 import warnings
 from dataclasses import dataclass, field
 from typing import Any
@@ -32,11 +31,12 @@ from src.config.defaults import (
     IMAGENET_MEAN,
     IMAGENET_STD,
 )
+from src.utils.logging import get_logger
 
 __all__ = ["TransformConfig", "create_standard_transform"]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 @dataclass
@@ -199,27 +199,27 @@ class TransformConfig:
         """
         try:
             if image is None:
-                logging.warning("Image is None - skipping bbox crop")
+                logger.warning("Image is None - skipping bbox crop")
                 return image
 
             if isinstance(bbox, str):
                 try:
                     bbox = ast.literal_eval(bbox)
                 except (ValueError, SyntaxError) as exc:
-                    logging.warning(
+                    logger.warning(
                         f"Could not parse bbox string '{bbox}': {exc} "
                         "- using full image"
                     )
                     return image
 
             if not isinstance(bbox, (list, tuple)):
-                logging.warning(
+                logger.warning(
                     f"bbox must be a list or tuple, got {type(bbox)} - using full image"
                 )
                 return image
 
             if len(bbox) != 4:
-                logging.warning(
+                logger.warning(
                     f"bbox must have 4 coordinates, got {len(bbox)} in {bbox} "
                     "- using full image"
                 )
@@ -228,7 +228,7 @@ class TransformConfig:
             try:
                 x_min, y_min, x_max, y_max = (float(v) for v in bbox)
             except (ValueError, TypeError) as exc:
-                logging.warning(
+                logger.warning(
                     f"Could not convert bbox coordinates {bbox}: {exc} "
                     "- using full image"
                 )
@@ -237,7 +237,7 @@ class TransformConfig:
             try:
                 img_width, img_height = image.size
             except AttributeError:
-                logging.warning(
+                logger.warning(
                     f"Image has no 'size' attribute (type: {type(image)}) "
                     "- using full image"
                 )
@@ -249,7 +249,7 @@ class TransformConfig:
             y_max = max(y_min + 1, min(y_max, img_height))
 
             if x_min >= x_max or y_min >= y_max:
-                logging.warning(
+                logger.warning(
                     f"Invalid bbox after clamping - original={bbox}, "
                     f"adjusted=[{x_min}, {y_min}, {x_max}, {y_max}] - using full image"
                 )
@@ -258,7 +258,7 @@ class TransformConfig:
             return image.crop((int(x_min), int(y_min), int(x_max), int(y_max)))
 
         except Exception as exc:
-            logging.warning(
+            logger.warning(
                 f"Unexpected error during bbox crop (bbox={bbox}): "
                 f"{type(exc).__name__}: {exc} - using full image"
             )
@@ -302,7 +302,7 @@ class TransformConfig:
                 f"normalize={self.normalize}, use_bbox={self.use_bbox}, "
                 f"augment={self.augment}"
             )
-            logging.error(error_msg)
+            logger.error(error_msg)
             raise RuntimeError(error_msg) from exc
 
     def __repr__(self) -> str:

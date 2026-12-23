@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
 
+from src.utils.logging import get_logger
+
 __all__ = ["setup_amp_scaler", "validate_common_model_params"]
+
+
+logger = get_logger(__name__)
 
 
 def validate_common_model_params(
@@ -70,9 +74,9 @@ def setup_amp_scaler(
         Tuple of ``(enabled_use_amp, scaler_or_none)``.
     """
     if use_amp and device.type == "cuda":
-        logging.info("Automatic Mixed Precision enabled")
+        logger.info("Automatic Mixed Precision enabled")
         return True, torch.amp.GradScaler("cuda")
     if use_amp:
-        logging.warning("AMP requested but no GPU available; disabling AMP")
+        logger.warning("AMP requested but no GPU available; disabling AMP")
         return False, None
     return False, None

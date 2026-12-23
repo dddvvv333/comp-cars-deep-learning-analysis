@@ -7,7 +7,6 @@ metric-learning objectives.
 
 from __future__ import annotations
 
-import logging
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -35,6 +34,7 @@ from src.config.defaults import (
     MODEL_CONFIGS,
     SUPPORTED_MODEL_ATTRIBUTES,
 )
+from src.utils.logging import get_logger, log_metrics
 
 from .base import setup_amp_scaler, validate_common_model_params
 
@@ -45,7 +45,7 @@ __all__ = [
 ]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 class VisionModelError(Exception):
@@ -165,9 +165,9 @@ class MultiViewVisionModel(nn.Module):
         self.model.to(self.device)
         self.head_layer.to(self.device)
 
-        logging.info(f"Initialized {self.__class__.__name__}: {self.name}")
-        logging.info(f"Base model: {self.model_name} with weights: {self.weights}")
-        logging.info(
+        logger.info(f"Initialized {self.__class__.__name__}: {self.name}")
+        logger.info(f"Base model: {self.model_name} with weights: {self.weights}")
+        logger.info(
             f"Objective: {self.objective} | Embedding dim: {self.embedding_dim} | "
             f"Training classes: {self.dataset.get_num_classes_for_training()} | "
             f"Total classes: {self.dataset.get_total_num_classes()}"
@@ -215,7 +215,7 @@ class MultiViewVisionModel(nn.Module):
         """
         try:
             model: nn.Module = models.get_model(self.model_name, weights=self.weights)
-            logging.info(f"Base model loaded: {self.model_name}")
+            logger.info(f"Base model loaded: {self.model_name}")
             return model
         except Exception as exc:
             raise VisionModelError(
@@ -271,13 +271,13 @@ class MultiViewVisionModel(nn.Module):
         for config in MODEL_CONFIGS.values():
             if hasattr(self.model, config["feature_attr"]):
                 setattr(self.model, config["feature_attr"], final_layer)
-                logging.debug("Final layer replaced (model-specific config)")
+                logger.debug("Final layer replaced (model-specific config)")
                 return
 
         for attr_name in SUPPORTED_MODEL_ATTRIBUTES:
             if hasattr(self.model, attr_name):
                 setattr(self.model, attr_name, final_layer)
-                logging.debug("Final layer replaced (generic attribute search)")
+                logger.debug("Final layer replaced (generic attribute search)")
                 return
 
         raise VisionModelError(
@@ -295,7 +295,7 @@ class MultiViewVisionModel(nn.Module):
         layer = nn.Linear(input_dim, output_dim)
         nn.init.xavier_uniform_(layer.weight)
         nn.init.zeros_(layer.bias)
-        logging.debug(f"Classification head created: {input_dim} -> {output_dim}")
+        logger.debug(f"Classification head created: {input_dim} -> {output_dim}")
         return layer
 
     def _extract_batch_features(self, images: torch.Tensor) -> torch.Tensor:
@@ -447,7 +447,7 @@ class MultiViewVisionModel(nn.Module):
             )
 
             use_amp, scaler = setup_amp_scaler(self.device, use_amp)
-            logging.info(
+            logger.info(
                 f"Starting fine-tuning: epochs={epochs}, warmup={warmup_epochs}, "
                 f"AMP={use_amp}"
             )
@@ -492,20 +492,23 @@ class MultiViewVisionModel(nn.Module):
                     val_recalls["top5"] if val_recalls else None
                 )
 
-                log_msg = (
-                    f"Epoch {epoch + 1}/{epochs} | "
-                    f"Train Loss: {train_loss:.4f} | "
-                    f"Val Loss: {val_loss:.4f}"
-                )
+                epoch_metrics: dict[str, float] = {
+                    "train_loss": float(train_loss),
+                    "val_loss": float(val_loss),
+                }
                 if self.objective == "classification":
-                    log_msg += f" | Val Acc: {val_accuracy:.2f}%"
+                    epoch_metrics["val_accuracy"] = float(val_accuracy)
                 if val_recalls:
-                    log_msg += (
-                        f" | Recall@1: {val_recalls['top1']:.2f}%"
-                        f" | Recall@3: {val_recalls['top3']:.2f}%"
-                        f" | Recall@5: {val_recalls['top5']:.2f}%"
-                    )
-                logging.info(log_msg)
+                    epoch_metrics["val_recall@1"] = float(val_recalls["top1"])
+                    epoch_metrics["val_recall@3"] = float(val_recalls["top3"])
+                    epoch_metrics["val_recall@5"] = float(val_recalls["top5"])
+                log_metrics(
+                    epoch_metrics,
+                    epoch=epoch + 1,
+                    phase="train",
+                    prefix=f"Epoch {epoch + 1}/{epochs}",
+                    logger=logger,
+                )
 
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
@@ -521,20 +524,20 @@ class MultiViewVisionModel(nn.Module):
                             k: v.cpu().clone()
                             for k, v in self.head_layer.state_dict().items()
                         }
-                        logging.info(
+                        logger.info(
                             f"Best model saved to memory (epoch {epoch + 1}, "
                             f"val_loss={val_loss:.4f})"
                         )
 
                     if save_best and checkpoint_dir:
                         self._save_checkpoint(checkpoint_dir, epoch, val_loss, "best")
-                        logging.info(
+                        logger.info(
                             f"Checkpoint saved: "
                             f"{checkpoint_dir}/checkpoint_epoch_{epoch}_best.pth"
                         )
                 elif early_stopping:
                     patience_counter += 1
-                    logging.debug(
+                    logger.debug(
                         f"No improvement "
                         f"(patience: {patience_counter}/{early_stop_patience})"
                     )
@@ -544,11 +547,11 @@ class MultiViewVisionModel(nn.Module):
                     and early_stop_patience is not None
                     and patience_counter >= early_stop_patience
                 ):
-                    logging.info(f"Early stopping at epoch {epoch + 1}")
-                    logging.info(
+                    logger.info(f"Early stopping at epoch {epoch + 1}")
+                    logger.info(
                         f"Best val_loss: {best_val_loss:.4f} at epoch {best_epoch + 1}"
                     )
-                    logging.info(f"Epochs without improvement: {patience_counter}")
+                    logger.info(f"Epochs without improvement: {patience_counter}")
                     break
 
             if (
@@ -556,7 +559,7 @@ class MultiViewVisionModel(nn.Module):
                 and best_model_state is not None
                 and best_head_state is not None
             ):
-                logging.info(
+                logger.info(
                     f"Restoring best model weights (epoch {best_epoch + 1}, "
                     f"val_loss={best_val_loss:.4f})"
                 )
@@ -565,9 +568,9 @@ class MultiViewVisionModel(nn.Module):
                 self.model.to(self.device)
                 self.head_layer.to(self.device)
             else:
-                logging.info(f"Using final epoch weights (epoch {last_epoch + 1})")
+                logger.info(f"Using final epoch weights (epoch {last_epoch + 1})")
 
-            logging.info("Fine-tuning complete.")
+            logger.info("Fine-tuning complete.")
             return history
 
         except Exception as exc:
@@ -899,7 +902,7 @@ class MultiViewVisionModel(nn.Module):
         }
 
         torch.save(checkpoint, model_path)
-        logging.info(f"Model saved to: {model_path}")
+        logger.info(f"Model saved to: {model_path}")
 
     def load_model(self, load_path: str | Path) -> dict[str, Any]:
         """Load a previously saved checkpoint.
@@ -927,12 +930,12 @@ class MultiViewVisionModel(nn.Module):
             config = checkpoint.get("model_config", {})
             num_training_classes = self.dataset.get_num_classes_for_training()
             if config.get("num_classes") != num_training_classes:
-                logging.warning(
+                logger.warning(
                     f"Class count mismatch: checkpoint={config.get('num_classes')}, "
                     f"current={num_training_classes}"
                 )
 
-            logging.info(f"Model loaded from: {model_path}")
+            logger.info(f"Model loaded from: {model_path}")
             metadata: dict[str, Any] = checkpoint.get("metadata", {})
             return metadata
 

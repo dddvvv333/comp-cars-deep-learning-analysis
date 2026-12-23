@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
-import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from src.utils.logging import get_logger
 
 __all__ = [
     "REPO_ROOT",
@@ -20,7 +21,7 @@ __all__ = [
 ]
 
 REPO_ROOT: Path = Path(__file__).resolve().parents[1]
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def resolve_repo_path(path_value: str | Path) -> Path:

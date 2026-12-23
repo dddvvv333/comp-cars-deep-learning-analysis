@@ -6,7 +6,6 @@ directory layout, processing images, metadata, and label annotations.
 
 from __future__ import annotations
 
-import logging
 import warnings
 from pathlib import Path
 from typing import Any
@@ -23,11 +22,12 @@ from src.config.defaults import (
     UNKNOWN_TYPE,
     VIEWPOINT_MAPPING,
 )
+from src.utils.logging import get_logger
 
 __all__ = ["CompCarsDatasetError", "DataFrameMaker", "create_compcars_dataset"]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 class CompCarsDatasetError(Exception):
@@ -74,7 +74,7 @@ class DataFrameMaker:
         self.type_mapping: dict[str, str] | None = None
         self.dataset_df: pd.DataFrame | None = None
 
-        logging.info(f"DataFrameMaker initialized for: {self.base_path}")
+        logger.info(f"DataFrameMaker initialized for: {self.base_path}")
 
     def _validate_folder_structure(self) -> None:
         """Check that all required dataset subdirectories exist.
@@ -98,7 +98,7 @@ class DataFrameMaker:
             CompCarsDatasetError: If loading metadata fails.
         """
         try:
-            logging.info("Loading dataset metadata...")
+            logger.info("Loading dataset metadata...")
 
             attributes_path = self.misc_folder / ATTRIBUTES_FILE
             if not attributes_path.exists():
@@ -109,7 +109,7 @@ class DataFrameMaker:
 
             self._load_mat_mappings()
 
-            logging.info("Metadata loaded successfully")
+            logger.info("Metadata loaded successfully")
 
         except Exception as exc:
             raise CompCarsDatasetError(f"Error loading metadata: {exc}") from exc
@@ -185,14 +185,14 @@ class DataFrameMaker:
         try:
             label_path = self._get_label_path(image_path)
             if not label_path.exists():
-                logging.warning(f"Label file not found: {label_path}")
+                logger.warning(f"Label file not found: {label_path}")
                 return None
 
             relative_path = image_path.relative_to(self.images_folder)
             path_parts = relative_path.parts
 
             if len(path_parts) != 4:
-                logging.warning(f"Unexpected path structure: {relative_path}")
+                logger.warning(f"Unexpected path structure: {relative_path}")
                 return None
 
             make_id, model_id, released_year, image_name = path_parts
@@ -213,7 +213,7 @@ class DataFrameMaker:
             }
 
         except Exception as exc:
-            logging.warning(f"Error processing image {image_path}: {exc}")
+            logger.warning(f"Error processing image {image_path}: {exc}")
             return None
 
     def _get_label_path(self, image_path: Path) -> Path:
@@ -271,7 +271,7 @@ class DataFrameMaker:
         if columns_to_keep is None:
             columns_to_keep = DEFAULT_COLUMNS_TO_KEEP
 
-        logging.info("Building dataset...")
+        logger.info("Building dataset...")
 
         dataset_list = []
 
@@ -288,7 +288,7 @@ class DataFrameMaker:
         self.dataset_df = self.dataset_df[columns_to_keep]
         self._log_dataset_stats()
 
-        logging.info(f"Dataset built successfully with {len(self.dataset_df)} records")
+        logger.info(f"Dataset built successfully with {len(self.dataset_df)} records")
         return self.dataset_df
 
     def _apply_mappings(self) -> None:
@@ -323,13 +323,13 @@ class DataFrameMaker:
         if self.dataset_df is None:
             return
 
-        logging.info(f"Final dataset: {len(self.dataset_df)} images")
+        logger.info(f"Final dataset: {len(self.dataset_df)} images")
 
         viewpoint_counts = self.dataset_df["viewpoint"].value_counts().to_dict()
-        logging.info(f"Viewpoint distribution: {viewpoint_counts}")
+        logger.info(f"Viewpoint distribution: {viewpoint_counts}")
 
         type_counts = self.dataset_df["type"].value_counts().head(5).to_dict()
-        logging.info(f"Top-5 vehicle types: {type_counts}")
+        logger.info(f"Top-5 vehicle types: {type_counts}")
 
     def save_dataset(self, output_path: str | Path, **kwargs: Any) -> None:
         """Save the dataset to a CSV file.
@@ -353,7 +353,7 @@ class DataFrameMaker:
         csv_params.update(kwargs)
 
         self.dataset_df.to_csv(output_path, **csv_params)
-        logging.info(f"Dataset saved to: {output_path}")
+        logger.info(f"Dataset saved to: {output_path}")
 
     def get_dataset_summary(self) -> dict[str, Any]:
         """Return a statistical summary of the built dataset.

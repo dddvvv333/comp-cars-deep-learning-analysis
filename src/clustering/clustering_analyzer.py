@@ -7,7 +7,6 @@ Optuna-based hyperparameter optimization.
 from __future__ import annotations
 
 import gc
-import logging
 import multiprocessing as mp
 import warnings
 from typing import Any
@@ -33,11 +32,12 @@ from src.config.defaults import (
     DEFAULT_SEED,
 )
 from src.utils.io_utils import to_numpy
+from src.utils.logging import get_logger, log_metrics
 
 __all__ = ["ClusteringAnalyzer", "fast_purity_calculation"]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 def fast_purity_calculation(
@@ -123,7 +123,7 @@ class ClusteringAnalyzer:
         self.best_params: dict[str, dict[str, Any]] = {}
         self.cluster_labels: dict[str, np.ndarray] = {}
 
-        logging.info(
+        logger.info(
             f"ClusteringAnalyzer initialized: {len(self.embeddings)} samples, "
             f"{self.n_true_clusters} ground-truth clusters"
         )
@@ -339,14 +339,14 @@ class ClusteringAnalyzer:
                     )
                     return float(combined_score)
                 except Exception as metric_error:
-                    logging.debug(f"Metrics calculation failed: {metric_error}")
+                    logger.debug(f"Metrics calculation failed: {metric_error}")
                     return -1.0
                 finally:
                     del clusterer
                     gc.collect()
 
             except Exception as exc:
-                logging.warning(f"Trial failed for {method}: {exc}")
+                logger.warning(f"Trial failed for {method}: {exc}")
                 return -1.0
 
         with warnings.catch_warnings():
@@ -378,19 +378,19 @@ class ClusteringAnalyzer:
                     catch=(Exception,),
                 )
         except KeyboardInterrupt:
-            logging.info(f"Optimization for {method} interrupted by user")
+            logger.info(f"Optimization for {method} interrupted by user")
         except Exception as opt_error:
-            logging.error(f"Optimization error for {method}: {opt_error}")
+            logger.error(f"Optimization error for {method}: {opt_error}")
             return {}
 
         if study.best_value > 0:
-            logging.info(
+            logger.info(
                 f"{method.upper()} optimization: Best score {study.best_value:.4f}"
             )
-            logging.info(f"Best parameters: {study.best_params}")
+            logger.info(f"Best parameters: {study.best_params}")
             return dict(study.best_params)
 
-        logging.warning(f"No valid parameters found for {method}.")
+        logger.warning(f"No valid parameters found for {method}.")
         return {}
 
     def cluster(
@@ -412,7 +412,7 @@ class ClusteringAnalyzer:
             ValueError: If Optuna fails to find valid parameters.
         """
         if params is None:
-            logging.info(f"Optimizing parameters for {method.upper()}...")
+            logger.info(f"Optimizing parameters for {method.upper()}...")
             params = self._optimize_parameters(method)
             if not params:
                 raise ValueError(f"Could not find valid parameters for {method}")
@@ -440,21 +440,34 @@ class ClusteringAnalyzer:
         results: dict[str, np.ndarray] = {}
 
         for method in target_methods:
-            logging.info(f"Processing {method.upper()}...")
+            logger.info(f"Processing {method.upper()}...")
             try:
                 labels = self.cluster(method)
                 results[method] = labels
                 self.cluster_labels[method] = labels
 
                 metrics = self.evaluate_clustering(labels, method)
-                logging.info(
-                    f"{method.upper()} - Clusters: {len(np.unique(labels))}, "
-                    f"Silhouette: {metrics['silhouette_score']:.4f}, "
-                    f"ARI: {metrics['adjusted_rand_score']:.4f}"
+                metrics_summary: dict[str, Any] = {
+                    "n_clusters": int(len(np.unique(labels))),
+                    "silhouette_score": float(metrics["silhouette_score"]),
+                    "adjusted_rand_score": float(metrics["adjusted_rand_score"]),
+                }
+                for key in (
+                    "normalized_mutual_info_score",
+                    "calinski_harabasz_score",
+                    "davies_bouldin_score",
+                    "purity",
+                ):
+                    if key in metrics:
+                        metrics_summary[key] = float(metrics[key])
+                log_metrics(
+                    metrics_summary,
+                    phase=f"clustering/{method}",
+                    logger=logger,
                 )
                 gc.collect()
             except Exception as exc:
-                logging.info(f"Failed to process {method}: {exc}")
+                logger.error(f"Failed to process {method}: {exc}")
                 continue
 
         self.results = results
@@ -502,7 +515,7 @@ class ClusteringAnalyzer:
                     silhouette_score(valid_embeddings, valid_cluster_labels)
                 )
             except Exception as exc:
-                logging.warning(
+                logger.warning(
                     f"Silhouette score calculation failed for {method_name}: {exc}"
                 )
                 metrics["silhouette_score"] = -1.0
@@ -511,7 +524,7 @@ class ClusteringAnalyzer:
                     calinski_harabasz_score(valid_embeddings, valid_cluster_labels)
                 )
             except Exception as exc:
-                logging.warning(
+                logger.warning(
                     f"Calinski Harabasz calculation failed for {method_name}: {exc}"
                 )
                 metrics["calinski_harabasz_score"] = -1.0
@@ -520,7 +533,7 @@ class ClusteringAnalyzer:
                     davies_bouldin_score(valid_embeddings, valid_cluster_labels)
                 )
             except Exception as exc:
-                logging.warning(
+                logger.warning(
                     f"Davies Bouldin calculation failed for {method_name}: {exc}"
                 )
                 metrics["davies_bouldin_score"] = float("inf")
@@ -534,7 +547,7 @@ class ClusteringAnalyzer:
                 adjusted_rand_score(valid_true_labels, valid_cluster_labels)
             )
         except Exception as exc:
-            logging.warning(
+            logger.warning(
                 f"Adjusted rand score calculation failed for {method_name}: {exc}"
             )
             metrics["adjusted_rand_score"] = -1.0
@@ -543,7 +556,7 @@ class ClusteringAnalyzer:
                 normalized_mutual_info_score(valid_true_labels, valid_cluster_labels)
             )
         except Exception as exc:
-            logging.warning(
+            logger.warning(
                 f"Normalized mutual info calculation failed for {method_name}: {exc}"
             )
             metrics["normalized_mutual_info"] = -1.0
@@ -552,7 +565,7 @@ class ClusteringAnalyzer:
                 cluster_labels, self.true_labels
             )
         except Exception as exc:
-            logging.warning(f"Purity calculation failed for {method_name}: {exc}")
+            logger.warning(f"Purity calculation failed for {method_name}: {exc}")
             metrics["purity"] = 0.0
 
         metrics["n_clusters"] = float(n_clusters)
@@ -590,7 +603,7 @@ class ClusteringAnalyzer:
                 best_idx = comparison_df[metric].idxmax()
                 best_method = comparison_df.loc[best_idx, "method"]
                 best_value = comparison_df.loc[best_idx, metric]
-                logging.info(
+                logger.info(
                     f"{metric:25}: {str(best_method).upper():15} ({best_value:.4f})"
                 )
 

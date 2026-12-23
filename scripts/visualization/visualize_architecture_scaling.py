@@ -14,6 +14,11 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 
+from src.utils.logging import configure_logging, get_logger
+
+configure_logging()
+logger = get_logger(__name__)
+
 warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -57,15 +62,14 @@ RESULTS_DIR = REPO_ROOT / "results/analysis"
 PLOTS_DIR = REPO_ROOT / "results/analysis/plots/architecture_scaling"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
-print("=" * 80)
-print("GENERATING VISUALIZATIONS - ARCHITECTURE SCALING")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("GENERATING VISUALIZATIONS - ARCHITECTURE SCALING")
+logger.info("=" * 80)
 
 df = pd.read_csv(
     RESULTS_DIR / "data/architecture_scaling/architecture_scaling_results.csv"
 )
-print(f"Loaded data: {len(df)} configurations\n")
+logger.info(f"Loaded data: {len(df)} configurations\n")
 
 df["recall@1_pct"] = df["best_val_recall@1"].apply(
     lambda x: x if x > 1 else x * 100 if pd.notna(x) else np.nan
@@ -77,7 +81,7 @@ df["recall@5_pct"] = df["best_val_recall@5"].apply(
     lambda x: x if x > 1 else x * 100 if pd.notna(x) else np.nan
 )
 
-print("[1/6] General architecture comparison...")
+logger.info("[1/6] General architecture comparison...")
 
 fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 fig.suptitle("Architecture Scaling: Model Comparison", fontsize=16, fontweight="bold")
@@ -187,7 +191,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "01_general_comparison.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[2/6] Comparison ResNet50 vs ResNet101...")
+logger.info("[2/6] Comparison ResNet50 vs ResNet101...")
 
 resnet_df = df[df["architecture"].str.contains("ResNet", na=False)].copy()
 
@@ -304,7 +308,7 @@ if len(resnet_df) == 2:
     plt.savefig(PLOTS_DIR / "02_resnet_comparison.png", dpi=300, bbox_inches="tight")
     plt.close()
 
-print("[3/6] Comparison ViT-B/32 vs ViT-B/16...")
+logger.info("[3/6] Comparison ViT-B/32 vs ViT-B/16...")
 
 vit_df = df[df["architecture"].str.match(r"^ViT-B/", na=False)].copy()
 
@@ -421,7 +425,7 @@ if len(vit_df) == 2:
     plt.savefig(PLOTS_DIR / "03_vit_comparison.png", dpi=300, bbox_inches="tight")
     plt.close()
 
-print("[4/6] Metric rankings...")
+logger.info("[4/6] Metric rankings...")
 
 fig, axes = plt.subplots(1, 3, figsize=(15, 5))
 fig.suptitle("Rankings: All Architectures", fontsize=16, fontweight="bold")
@@ -486,7 +490,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "04_rankings.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[5/6] Scatter Recall vs ARI...")
+logger.info("[5/6] Scatter Recall vs ARI...")
 
 fig, ax = plt.subplots(figsize=(10, 7))
 fig.suptitle("Relationship: Recall@1 vs ARI", fontsize=16, fontweight="bold")
@@ -522,7 +526,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "05_recall_vs_ari.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[6/6] Metrics heatmap...")
+logger.info("[6/6] Metrics heatmap...")
 
 fig, ax = plt.subplots(figsize=(10, 6))
 fig.suptitle("Heatmap: Metrics by Architecture", fontsize=16, fontweight="bold")
@@ -551,17 +555,15 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "06_heatmap.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print()
-print("=" * 80)
-print("VISUALIZATIONS COMPLETED")
-print("=" * 80)
-print(f"6 plots saved in: {PLOTS_DIR}")
-print()
-print("Generated files:")
-print("  [OK] 01_general_comparison.png")
-print("  [OK] 02_resnet_comparison.png")
-print("  [OK] 03_vit_comparison.png")
-print("  [OK] 04_rankings.png")
-print("  [OK] 05_recall_vs_ari.png")
-print("  [OK] 06_heatmap.png")
-print("=" * 80)
+logger.info("=" * 80)
+logger.info("VISUALIZATIONS COMPLETED")
+logger.info("=" * 80)
+logger.info(f"6 plots saved in: {PLOTS_DIR}")
+logger.info("Generated files:")
+logger.info("  [OK] 01_general_comparison.png")
+logger.info("  [OK] 02_resnet_comparison.png")
+logger.info("  [OK] 03_vit_comparison.png")
+logger.info("  [OK] 04_rankings.png")
+logger.info("  [OK] 05_recall_vs_ari.png")
+logger.info("  [OK] 06_heatmap.png")
+logger.info("=" * 80)

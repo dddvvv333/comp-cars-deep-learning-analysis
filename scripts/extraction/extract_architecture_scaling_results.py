@@ -6,7 +6,6 @@ and CLIP variants) using consolidated finetuning and embeddings outputs.
 
 import hashlib
 import json
-import logging
 import warnings
 from datetime import datetime
 from pathlib import Path
@@ -16,13 +15,11 @@ import pandas as pd
 
 from scripts.common import analyze_cluster_quality as _analyze_cluster_quality
 from scripts.common import extract_class_overlap_info as _extract_class_overlap_info
+from src.utils.logging import configure_logging, get_logger
 
 warnings.filterwarnings("ignore")
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RESULTS_DIR = REPO_ROOT / "results/models"
@@ -311,6 +308,7 @@ def extract_embeddings_data(config):
 
 def main():
     """Extract architecture scaling results and write a consolidated CSV."""
+    configure_logging()
     logger.info("=" * 80)
     logger.info("Starting extraction of results - Architecture Scaling Study")
     logger.info("=" * 80)

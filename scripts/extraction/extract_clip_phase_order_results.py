@@ -6,7 +6,6 @@ embeddings data and generates consolidated CSV files.
 """
 
 import hashlib
-import logging
 import warnings
 from pathlib import Path
 from typing import Any
@@ -19,13 +18,11 @@ from scripts.common import (
     extract_class_overlap_info,
     load_json_safe,
 )
+from src.utils.logging import configure_logging, get_logger
 
 warnings.filterwarnings("ignore")
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PHASE_ORDER_STUDY_PATH = REPO_ROOT / "results/models/clip/phase_order_study"
@@ -374,6 +371,7 @@ def extract_phase_order_embeddings_data(phase_order_path: Path) -> list[dict]:
 
 def main():
     """Extract all CLIP phase-order study results and save consolidated CSV files."""
+    configure_logging()
     if not PHASE_ORDER_STUDY_PATH.exists():
         logger.error(f"Directory not found: {PHASE_ORDER_STUDY_PATH}")
         return

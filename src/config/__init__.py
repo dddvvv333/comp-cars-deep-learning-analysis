@@ -5,8 +5,6 @@ Exports project-wide defaults and stage-aware YAML configuration loaders.
 
 from __future__ import annotations
 
-import logging
-
 from . import defaults
 from .loader import (
     CLUSTERING_ONLY_KEYS,
@@ -31,7 +29,5 @@ __all__ = [
     "merge_stage_configs",
 ]
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __author__ = "Diego Vega"
-
-logging.getLogger(__name__).addHandler(logging.NullHandler())

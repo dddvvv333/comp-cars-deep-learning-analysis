@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
 
 __all__ = [
     "NumpyJSONEncoder",
@@ -52,13 +52,18 @@ class NumpyJSONEncoder(json.JSONEncoder):
         Returns:
             JSON-serializable representation of ``obj``.
         """
+        if isinstance(obj, Path):
+            return str(obj)
+        if isinstance(obj, np.bool_):
+            return bool(obj)
         if isinstance(obj, (np.integer, np.int64, np.int32, np.int16, np.int8)):
             return int(obj)
         if isinstance(obj, (np.floating, np.float64, np.float32, np.float16)):
             return float(obj)
         if isinstance(obj, np.ndarray):
             return obj.tolist()
-        if isinstance(obj, torch.Tensor):
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is not None and isinstance(obj, torch_mod.Tensor):
             if obj.numel() <= 1000:
                 return obj.detach().cpu().numpy().tolist()
             return str(obj.shape)

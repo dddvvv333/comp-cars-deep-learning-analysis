@@ -11,6 +11,11 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 
+from src.utils.logging import configure_logging, get_logger
+
+configure_logging()
+logger = get_logger(__name__)
+
 warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -50,15 +55,14 @@ RESULTS_DIR = REPO_ROOT / "results/analysis"
 PLOTS_DIR = REPO_ROOT / "results/analysis/plots/clip_layers"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
-print("=" * 80)
-print("GENERATING VISUALIZATIONS - CLIP LAYERS STUDY")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("GENERATING VISUALIZATIONS - CLIP LAYERS STUDY")
+logger.info("=" * 80)
 
 df = pd.read_csv(RESULTS_DIR / "data/clip_layers/clip_layers_results.csv")
-print(f"Loaded data: {len(df)} configurations\n")
+logger.info(f"Loaded data: {len(df)} configurations\n")
 
-print("[1/10] Comparison vision vs text components...")
+logger.info("[1/10] Comparison vision vs text components...")
 
 fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 fig.suptitle(
@@ -174,7 +178,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "01_component_comparison.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[2/10] Recall progression by number of layers...")
+logger.info("[2/10] Recall progression by number of layers...")
 
 fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 fig.suptitle("Recall Progression by Number of Layers", fontsize=16, fontweight="bold")
@@ -255,7 +259,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "02_recall_progression.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[3/10] ARI progression by number of layers...")
+logger.info("[3/10] ARI progression by number of layers...")
 
 fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 fig.suptitle("ARI Progression by Number of Layers", fontsize=16, fontweight="bold")
@@ -348,7 +352,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "03_ari_progression.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[4/10] Comparison: vision vs text by layers...")
+logger.info("[4/10] Comparison: vision vs text by layers...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 12))
 fig.suptitle(
@@ -453,7 +457,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "04_vision_vs_text_by_layers.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[5/10] Layer-metric correlation analysis...")
+logger.info("[5/10] Layer-metric correlation analysis...")
 
 fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 fig.suptitle("Correlation: Number of Layers vs Metrics", fontsize=16, fontweight="bold")
@@ -527,7 +531,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "05_layer_metric_correlation.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[6/10] Heatmap: component and layers...")
+logger.info("[6/10] Heatmap: component and layers...")
 
 fig, axes = plt.subplots(1, 2, figsize=(16, 8))
 fig.suptitle("Heatmap: Component and Number of Layers", fontsize=16, fontweight="bold")
@@ -570,7 +574,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "06_heatmap_layers.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[7/10] Clustering quality by layers...")
+logger.info("[7/10] Clustering quality by layers...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 12))
 fig.suptitle("Clustering Quality by Number of Layers", fontsize=16, fontweight="bold")
@@ -684,7 +688,7 @@ plt.savefig(
 )
 plt.close()
 
-print("[8/10] Temporal efficiency analysis...")
+logger.info("[8/10] Temporal efficiency analysis...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 10))
 fig.suptitle("Temporal Efficiency Analysis - CLIP", fontsize=16, fontweight="bold")
@@ -790,7 +794,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "08_temporal_efficiency.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[9/10] Ranking best configurations...")
+logger.info("[9/10] Ranking best configurations...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 12))
 fig.suptitle("Configuration Ranking - CLIP Layers", fontsize=16, fontweight="bold")
@@ -877,7 +881,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "09_configuration_ranking.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[10/10] Complete comparative summary...")
+logger.info("[10/10] Complete comparative summary...")
 
 fig = plt.figure(figsize=(18, 10))
 gs = fig.add_gridspec(3, 3, hspace=0.3, wspace=0.3)
@@ -1101,14 +1105,11 @@ ax.text(
 plt.savefig(PLOTS_DIR / "10_complete_summary.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print()
-print("=" * 80)
-print("VISUALIZATIONS COMPLETED")
-print("=" * 80)
-print(f" 10 plots saved in: {PLOTS_DIR}")
-print()
-print("Generated files:")
+logger.info("=" * 80)
+logger.info("VISUALIZATIONS COMPLETED")
+logger.info("=" * 80)
+logger.info(f" 10 plots saved in: {PLOTS_DIR}")
+logger.info("Generated files:")
 for i in range(1, 11):
     png_file = list(PLOTS_DIR.glob(f"{i:02d}_*.png"))[0]
-    print(f"   {png_file.name}")
-print()
+    logger.info(f"   {png_file.name}")

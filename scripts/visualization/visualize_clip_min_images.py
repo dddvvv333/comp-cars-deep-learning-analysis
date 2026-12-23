@@ -14,6 +14,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from src.utils.logging import configure_logging, get_logger
+
+configure_logging()
+logger = get_logger(__name__)
+
 warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -72,13 +77,12 @@ TRAINING_PLOTS_DIR = REPO_ROOT / "results/visualizations/training_history_plots"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 TRAINING_PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
-print("=" * 80)
-print("GENERATING VISUALIZATIONS - CLIP MIN IMAGES STUDY")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("GENERATING VISUALIZATIONS - CLIP MIN IMAGES STUDY")
+logger.info("=" * 80)
 
 df = pd.read_csv(RESULTS_DIR / "data/clip_min_images/clip_min_images_results.csv")
-print(f"Loaded data: {len(df)} configurations\n")
+logger.info(f"Loaded data: {len(df)} configurations\n")
 
 df = df.sort_values("min_images")
 
@@ -134,7 +138,7 @@ def load_embeddings_data():
 histories = load_training_histories()
 embeddings_data = load_embeddings_data()
 
-print("[1/10] Critical vs base vs rich scenario comparison...")
+logger.info("[1/10] Critical vs base vs rich scenario comparison...")
 
 fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 fig.suptitle(
@@ -254,7 +258,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "01_scenario_comparison.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[2/10] Recall progression during training...")
+logger.info("[2/10] Recall progression during training...")
 
 fig, axes = plt.subplots(2, 3, figsize=(18, 10))
 fig.suptitle("Recall Progression by Data Scenario", fontsize=16, fontweight="bold")
@@ -337,7 +341,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "02_recall_progression.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[3/10] Recall progression by min_images...")
+logger.info("[3/10] Recall progression by min_images...")
 
 fig, ax = plt.subplots(figsize=(14, 7))
 fig.suptitle("Recall Progression by Data Availability", fontsize=16, fontweight="bold")
@@ -405,7 +409,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "03_recall_vs_min_images.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[4/10] ARI progression by min_images...")
+logger.info("[4/10] ARI progression by min_images...")
 
 fig, ax = plt.subplots(figsize=(14, 7))
 fig.suptitle("ARI Progression by Data Availability", fontsize=16, fontweight="bold")
@@ -474,7 +478,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "04_ari_vs_min_images.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[5/10] Baseline vs fine-tuned by scenario...")
+logger.info("[5/10] Baseline vs fine-tuned by scenario...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 12))
 fig.suptitle(
@@ -608,7 +612,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "05_baseline_vs_finetuned.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[6/10] Clustering quality by scenario...")
+logger.info("[6/10] Clustering quality by scenario...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 12))
 fig.suptitle("Clustering Quality by Scenario of Data", fontsize=16, fontweight="bold")
@@ -730,7 +734,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "06_clustering_quality.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[7/10] Correlation analysis: min_images vs metrics...")
+logger.info("[7/10] Correlation analysis: min_images vs metrics...")
 
 fig, axes = plt.subplots(1, 2, figsize=(16, 6))
 fig.suptitle(
@@ -813,7 +817,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "07_correlation_analysis.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[8/10] Efficiency analysis: data vs performance...")
+logger.info("[8/10] Efficiency analysis: data vs performance...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 10))
 fig.suptitle("Efficiency of Data - CLIP Min Images", fontsize=16, fontweight="bold")
@@ -911,7 +915,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "08_data_efficiency.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[9/10] Ranking best configurations...")
+logger.info("[9/10] Ranking best configurations...")
 
 fig, axes = plt.subplots(2, 2, figsize=(15, 12))
 fig.suptitle("Scenario Ranking - CLIP Min Images", fontsize=16, fontweight="bold")
@@ -1007,7 +1011,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "09_ranking_scenarios.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[10/10] Complete comparative summary...")
+logger.info("[10/10] Complete comparative summary...")
 
 fig = plt.figure(figsize=(18, 10))
 gs = fig.add_gridspec(3, 3, hspace=0.3, wspace=0.3)
@@ -1235,7 +1239,7 @@ ax.text(
 plt.savefig(PLOTS_DIR / "10_complete_summary.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("\n[Extra] Generating training curves...")
+logger.info("\n[Extra] Generating training curves...")
 
 fig, axes = plt.subplots(2, 3, figsize=(18, 10))
 fig.suptitle("CLIP Min Images - Training Curves", fontsize=14, fontweight="bold")
@@ -1311,19 +1315,16 @@ plt.savefig(
     bbox_inches="tight",
 )
 plt.close()
-print(f"  [OK] {TRAINING_PLOTS_DIR / 'clip_min_images_training_curves.png'}")
+logger.info(f"  [OK] {TRAINING_PLOTS_DIR / 'clip_min_images_training_curves.png'}")
 
-print()
-print("=" * 80)
-print("VISUALIZATIONS COMPLETED")
-print("=" * 80)
-print(f" 10 plots saved in: {PLOTS_DIR}")
-print(f" Training curves in: {TRAINING_PLOTS_DIR}")
-print()
-print("Generated files:")
+logger.info("=" * 80)
+logger.info("VISUALIZATIONS COMPLETED")
+logger.info("=" * 80)
+logger.info(f" 10 plots saved in: {PLOTS_DIR}")
+logger.info(f" Training curves in: {TRAINING_PLOTS_DIR}")
+logger.info("Generated files:")
 for i in range(1, 11):
     png_files = list(PLOTS_DIR.glob(f"{i:02d}_*.png"))
     if png_files:
-        print(f"   {png_files[0].name}")
-print("   clip_min_images_training_curves.png (in training_history_plots/)")
-print()
+        logger.info(f"   {png_files[0].name}")
+logger.info("   clip_min_images_training_curves.png (in training_history_plots/)")

@@ -6,7 +6,6 @@ bidirectional CLIP contrastive loss, and factory helpers for losses and miners.
 
 from __future__ import annotations
 
-import logging
 import math
 import warnings
 from typing import Any
@@ -22,6 +21,7 @@ from src.config.defaults import (
     DEFAULT_CONTRASTIVE_MARGIN,
     DEFAULT_TRIPLET_MARGIN,
 )
+from src.utils.logging import get_logger
 
 __all__ = [
     "ArcFaceLossWrapper",
@@ -35,7 +35,7 @@ __all__ = [
 ]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 def _build_distance(distance: str, allow_dot: bool = False) -> Any:
@@ -85,7 +85,7 @@ class TripletLossWrapper(nn.Module):
         )
         self.margin = margin
         self.distance_type = distance
-        logging.info(f"TripletLossWrapper: margin={margin}, distance={distance}")
+        logger.info(f"TripletLossWrapper: margin={margin}, distance={distance}")
 
     def _get_reducer(self, reducer: str) -> Any:
         """Return a ``pytorch_metric_learning`` reducer instance.
@@ -139,7 +139,7 @@ class ContrastiveLossWrapper(nn.Module):
         )
         self.pos_margin = pos_margin
         self.neg_margin = neg_margin
-        logging.info(f"ContrastiveLossWrapper: neg_margin={neg_margin}")
+        logger.info(f"ContrastiveLossWrapper: neg_margin={neg_margin}")
 
     def forward(self, embeddings: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         """Compute the contrastive loss.
@@ -185,7 +185,7 @@ class ArcFaceLossWrapper(nn.Module):
         self.embedding_dim = embedding_dim
         self.margin = margin_degrees
         self.scale = scale
-        logging.info(
+        logger.info(
             f"ArcFaceLossWrapper: classes={num_classes}, "
             f"embedding_dim={embedding_dim}, margin={margin_degrees}, scale={scale}"
         )
@@ -229,7 +229,7 @@ class NTXentLossWrapper(nn.Module):
         super().__init__()
         self.loss_fn = losses.NTXentLoss(temperature=temperature)
         self.temperature = temperature
-        logging.info(f"NTXentLossWrapper: temperature={temperature}")
+        logger.info(f"NTXentLossWrapper: temperature={temperature}")
 
     def forward(self, embeddings: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         """Compute the NT-Xent loss.
@@ -263,7 +263,7 @@ class MultiSimilarityLossWrapper(nn.Module):
         """
         super().__init__()
         self.loss_fn = losses.MultiSimilarityLoss(alpha=alpha, beta=beta, base=base)
-        logging.info(f"MultiSimilarityLossWrapper: alpha={alpha}, beta={beta}")
+        logger.info(f"MultiSimilarityLossWrapper: alpha={alpha}, beta={beta}")
 
     def forward(self, embeddings: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
         """Compute the multi-similarity loss.
@@ -413,7 +413,7 @@ def create_miner(miner_type: str = "all", **kwargs: Any) -> Any:
         epsilon = kwargs.get("epsilon", 0.1)
         return miners.MultiSimilarityMiner(epsilon=epsilon)
 
-    logging.warning(
+    logger.warning(
         f"Unrecognized miner type '{miner_type}', falling back to None (all pairs)."
     )
     return None

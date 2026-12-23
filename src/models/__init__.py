@@ -5,8 +5,6 @@ Exports multi-view vision/CLIP models, metric-learning losses, and factories.
 
 from __future__ import annotations
 
-import logging
-
 from .clip_model import CLIPModelError, MultiViewCLIPModel, create_clip_model
 from .metric_learning_losses import (
     ArcFaceLossWrapper,
@@ -37,7 +35,5 @@ __all__ = [
     "create_vision_model",
 ]
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __author__ = "Diego Vega"
-
-logging.getLogger(__name__).addHandler(logging.NullHandler())

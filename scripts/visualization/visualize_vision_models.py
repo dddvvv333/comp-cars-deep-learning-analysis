@@ -12,6 +12,11 @@ import pandas as pd
 import seaborn as sns
 from matplotlib.patches import Patch
 
+from src.utils.logging import configure_logging, get_logger
+
+configure_logging()
+logger = get_logger(__name__)
+
 warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -54,15 +59,14 @@ RESULTS_DIR = REPO_ROOT / "results/analysis/data/vision_models"
 PLOTS_DIR = REPO_ROOT / "results/analysis/plots/vision_models"
 PLOTS_DIR.mkdir(parents=True, exist_ok=True)
 
-print("=" * 80)
-print("GENERATING VISUALIZATIONS - VISION MODELS")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("GENERATING VISUALIZATIONS - VISION MODELS")
+logger.info("=" * 80)
 
 df = pd.read_csv(RESULTS_DIR / "vision_models_results.csv")
-print(f"Loaded data: {len(df)} configurations\n")
+logger.info(f"Loaded data: {len(df)} configurations\n")
 
-print("[1/14] Comparison by model...")
+logger.info("[1/14] Comparison by model...")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 fig.suptitle("Comparison ResNet50 vs ViT-B/32", fontsize=14, fontweight="bold")
@@ -187,7 +191,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "01_model_comparison.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[2/14] Comparison by objective...")
+logger.info("[2/14] Comparison by objective...")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 fig.suptitle(
@@ -302,7 +306,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "02_objective_comparison.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[3/14] Comparison by loss function...")
+logger.info("[3/14] Comparison by loss function...")
 
 df_ml = df[df["objective"] == "metric_learning"].copy()
 
@@ -466,7 +470,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "03_criterion_comparison.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[4/14] Comparison by views...")
+logger.info("[4/14] Comparison by views...")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 fig.suptitle("Comparison Front vs Front+Rear", fontsize=14, fontweight="bold")
@@ -591,7 +595,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "04_views_comparison.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[5/14] Heatmap model x criterion x recall@1...")
+logger.info("[5/14] Heatmap model x criterion x recall@1...")
 
 pivot_recall1 = df.pivot_table(
     values="best_val_recall@1", index="criterion", columns="model_name", aggfunc="mean"
@@ -614,7 +618,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "05_heatmap_recall1.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[5b/14] Heatmap model x criterion x recall@3...")
+logger.info("[5b/14] Heatmap model x criterion x recall@3...")
 
 pivot_recall3 = df.pivot_table(
     values="best_val_recall@3", index="criterion", columns="model_name", aggfunc="mean"
@@ -637,7 +641,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "05b_heatmap_recall3.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[5c/14] Heatmap model x criterion x recall@5...")
+logger.info("[5c/14] Heatmap model x criterion x recall@5...")
 
 pivot_recall5 = df.pivot_table(
     values="best_val_recall@5", index="criterion", columns="model_name", aggfunc="mean"
@@ -660,7 +664,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "05c_heatmap_recall5.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[6/14] Heatmap model x criterion x ARI...")
+logger.info("[6/14] Heatmap model x criterion x ARI...")
 
 pivot_ari = df.pivot_table(
     values="finetuned_ari", index="criterion", columns="model_name", aggfunc="mean"
@@ -683,7 +687,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "06_heatmap_ari.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[7/14] Distribution: pure vs mixed clusters...")
+logger.info("[7/14] Distribution: pure vs mixed clusters...")
 
 fig, axes = plt.subplots(1, 2, figsize=(12, 5))
 fig.suptitle("Distribution of Clusters: Pure vs Mixed", fontsize=14, fontweight="bold")
@@ -755,7 +759,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "07_cluster_distribution.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[8/14] Clustering quality...")
+logger.info("[8/14] Clustering quality...")
 
 fig, ax = plt.subplots(figsize=(14, 10))
 
@@ -822,7 +826,7 @@ plt.savefig(
 )
 plt.close()
 
-print("[9/14] Problematic class analysis...")
+logger.info("[9/14] Problematic class analysis...")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 fig.suptitle("Problematic Class Analysis (Overlap)", fontsize=14, fontweight="bold")
@@ -942,7 +946,7 @@ plt.savefig(PLOTS_DIR / "09_problematic_classes.png", dpi=300, bbox_inches="tigh
 plt.close()
 plt.close()
 
-print("[10/14] Baseline vs fine-tuned improvement analysis...")
+logger.info("[10/14] Baseline vs fine-tuned improvement analysis...")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 fig.suptitle(
@@ -1052,7 +1056,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "10_finetuning_improvement.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[11/14] Temporal efficiency analysis...")
+logger.info("[11/14] Temporal efficiency analysis...")
 
 fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 fig.suptitle("Temporal Efficiency Analysis", fontsize=14, fontweight="bold")
@@ -1163,7 +1167,7 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "11_temporal_efficiency.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print("[12/14] Top-5 comparative summary...")
+logger.info("[12/14] Top-5 comparative summary...")
 
 fig, axes = plt.subplots(2, 2, figsize=(14, 10))
 fig.suptitle("Top-5 Configurations by Metric", fontsize=14, fontweight="bold")
@@ -1317,13 +1321,10 @@ plt.tight_layout()
 plt.savefig(PLOTS_DIR / "12_top5_summary.png", dpi=300, bbox_inches="tight")
 plt.close()
 
-print()
-print("=" * 80)
-print("VISUALIZATIONS COMPLETED")
-print("=" * 80)
-print(f"14 plots saved in: {PLOTS_DIR}")
-print()
-print("Generated files:")
+logger.info("=" * 80)
+logger.info("VISUALIZATIONS COMPLETED")
+logger.info("=" * 80)
+logger.info(f"14 plots saved in: {PLOTS_DIR}")
+logger.info("Generated files:")
 for png_file in sorted(PLOTS_DIR.glob("*.png")):
-    print(f"   {png_file.name}")
-print()
+    logger.info(f"   {png_file.name}")

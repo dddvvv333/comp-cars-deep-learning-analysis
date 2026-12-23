@@ -6,8 +6,6 @@ transformation utilities.
 
 from __future__ import annotations
 
-import logging
-
 from .car_dataset import (
     CarDataset,
     CarDatasetError,
@@ -35,7 +33,5 @@ __all__ = [
     "robust_collate_fn",
 ]
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __author__ = "Diego Vega"
-
-logging.getLogger(__name__).addHandler(logging.NullHandler())

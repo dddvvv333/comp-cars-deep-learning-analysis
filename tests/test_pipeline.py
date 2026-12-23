@@ -330,6 +330,33 @@ class TestEmbeddingsPipeline:
         assert (stage2_dir / "finetuned_embeddings.npy").exists()
         assert (stage2_dir / "performance_comparison.csv").exists()
 
+        # Verify per-experiment structured log artifacts for both stages
+        for exp_dir, expected_stage, expected_name in (
+            (stage1_dir, "training", "handoff_exp"),
+            (stage2_dir, "clustering", "handoff_emb"),
+        ):
+            assert (exp_dir / "run.log").exists()
+            events = [
+                json.loads(line)
+                for line in (exp_dir / "events.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            assert events
+            assert any(
+                ev.get("stage") == expected_stage
+                and ev.get("experiment") == expected_name
+                for ev in events
+            )
+            metric_events = [
+                json.loads(line)
+                for line in (exp_dir / "metrics.jsonl")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            ]
+            assert metric_events
+            assert metric_events[0]["event"] == "hyperparams"
+
     @pytest.mark.unit
     def test_legacy_dir_fallback_and_baseline_comparison(
         self,
@@ -494,6 +521,7 @@ class TestPipelineCLIs:
             lambda n, weights: DummyVisionBackbone(feature_dim=8),
         )
         out_dir = tmp_path / "cli_stage1"
+        cli_log = tmp_path / "cli_stage1.log"
         code = finetuning_cli.main(
             [
                 "--config",
@@ -504,10 +532,19 @@ class TestPipelineCLIs:
                 str(out_dir),
                 "--device",
                 "cpu",
+                "--log-level",
+                "INFO",
+                "--log-format",
+                "json",
+                "--log-file",
+                str(cli_log),
             ]
         )
         assert code == 0
         assert (out_dir / "labels.npy").exists()
+        assert (out_dir / "events.jsonl").exists()
+        assert (out_dir / "metrics.jsonl").exists()
+        assert cli_log.exists()
 
         missing_code = finetuning_cli.main(
             ["--config", str(cfg_path), "--dataset", str(tmp_path / "nope.csv")]
@@ -564,11 +601,17 @@ class TestPipelineCLIs:
                     str(ft_dir),
                     "--output-dir",
                     str(single_out),
+                    "--log-level",
+                    "INFO",
+                    "--log-format",
+                    "json",
                 ]
             )
             == 0
         )
         assert (single_out / "results.json").exists()
+        assert (single_out / "events.jsonl").exists()
+        assert (single_out / "metrics.jsonl").exists()
 
         assert (
             embeddings_cli.main(

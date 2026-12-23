@@ -5,7 +5,6 @@ with detailed per-experiment information.
 """
 
 import hashlib
-import logging
 import warnings
 from pathlib import Path
 
@@ -18,13 +17,11 @@ from scripts.common import (
     extract_class_overlap_info,
     load_json_safe,
 )
+from src.utils.logging import configure_logging, get_logger
 
 warnings.filterwarnings("ignore")
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -713,6 +710,7 @@ def main():
     learning modes.  Extracts finetuning and embeddings data, merges results by
     config key, and writes CSV files to ``results/analysis/data/vision_models/``.
     """
+    configure_logging()
     results_dir = REPO_ROOT / "results/models"
 
     if not results_dir.exists():

@@ -11,6 +11,10 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import torch
 
+from src.utils.logging import configure_logging, get_logger
+
+logger = get_logger(__name__)
+
 warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -50,7 +54,7 @@ def load_training_history(experiment_dir: Path) -> dict | None:
             history = torch.load(history_file, map_location="cpu")
             return history
         except Exception as e:
-            print(f"    [WARNING] Error loading training_history.pt: {e}")
+            logger.warning(f"    [WARNING] Error loading training_history.pt: {e}")
 
     results_file = experiment_dir / "results.json"
     if results_file.exists() and results_file.stat().st_size < 10 * 1024 * 1024:
@@ -62,7 +66,7 @@ def load_training_history(experiment_dir: Path) -> dict | None:
                 if history:
                     return history
         except Exception as e:
-            print(f"    [WARNING] Error loading results.json: {e}")
+            logger.warning(f"    [WARNING] Error loading results.json: {e}")
 
     return None
 
@@ -94,7 +98,7 @@ def load_config(experiment_dir: Path) -> dict | None:
             with open(config_file, encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
-            print(f"    [WARNING] Error loading config.json: {e}")
+            logger.warning(f"    [WARNING] Error loading config.json: {e}")
     return None
 
 
@@ -106,7 +110,7 @@ def plot_training_history(experiment_dir: Path, output_dir: Path):
     config = load_config(experiment_dir)
 
     if history is None:
-        print(f"   Training history not found for {experiment_name}")
+        logger.info(f"   Training history not found for {experiment_name}")
         return False
 
     history = flatten_history_if_needed(history)
@@ -135,7 +139,7 @@ def plot_training_history(experiment_dir: Path, output_dir: Path):
             metrics_to_plot.append("recall")
 
     if not metrics_to_plot:
-        print(f"   No metrics available to plot in {experiment_name}")
+        logger.info(f"   No metrics available to plot in {experiment_name}")
         return False
 
     n_plots = len(metrics_to_plot)
@@ -310,28 +314,29 @@ def plot_training_history(experiment_dir: Path, output_dir: Path):
     plt.savefig(output_file, dpi=300, bbox_inches="tight")
     plt.close()
 
-    print(f"   {filename}")
+    logger.info(f"   {filename}")
     return True
 
 
 def main():
     """Main function."""
+    configure_logging()
     results_dir = REPO_ROOT / "results"
 
     if not results_dir.exists():
-        print(f"Error: Directory does not exist {results_dir}")
+        logger.error(f"Error: Directory does not exist {results_dir}")
         return
 
-    print("=" * 80)
-    print("TRAINING HISTORY VISUALIZATION")
-    print("=" * 80)
+    logger.info("=" * 80)
+    logger.info("TRAINING HISTORY VISUALIZATION")
+    logger.info("=" * 80)
 
     output_dir = REPO_ROOT / "results/training_history_plots"
     output_dir.mkdir(exist_ok=True, parents=True)
 
-    print(f"\nGenerating plots in: {output_dir}")
+    logger.info(f"\nGenerating plots in: {output_dir}")
 
-    print("\nSearching for finetuning experiments...")
+    logger.info("\nSearching for finetuning experiments...")
     finetune_folders = []
 
     models_dir = results_dir / "models"
@@ -366,8 +371,8 @@ def main():
                                 if layer_dir.is_dir():
                                     finetune_folders.append(layer_dir)
 
-    print(f"\nFound {len(finetune_folders)} finetuning experiments")
-    print("-" * 80)
+    logger.info(f"\nFound {len(finetune_folders)} finetuning experiments")
+    logger.info("-" * 80)
 
     success_count = 0
     for folder in sorted(finetune_folders):
@@ -375,13 +380,15 @@ def main():
         if result:
             success_count += 1
 
-    print("-" * 80)
-    print(f"\nSuccessfully generated plots: {success_count}/{len(finetune_folders)}")
+    logger.info("-" * 80)
+    logger.info(
+        f"\nSuccessfully generated plots: {success_count}/{len(finetune_folders)}"
+    )
 
-    print("\n" + "=" * 80)
-    print("VISUALIZATION COMPLETED")
-    print("=" * 80)
-    print(f"\nFiles saved in: {output_dir.absolute()}")
+    logger.info("\n" + "=" * 80)
+    logger.info("VISUALIZATION COMPLETED")
+    logger.info("=" * 80)
+    logger.info(f"\nFiles saved in: {output_dir.absolute()}")
 
 
 if __name__ == "__main__":

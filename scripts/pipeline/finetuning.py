@@ -8,7 +8,6 @@ experiment directory for downstream Stage 2 CPU clustering analysis.
 from __future__ import annotations
 
 import argparse
-import logging
 import sys
 from collections.abc import Sequence
 
@@ -17,6 +16,13 @@ import pandas as pd
 from scripts.common import resolve_repo_path
 from src.config.loader import load_training_config
 from src.pipeline.fine_tuning_pipeline import create_finetuning_pipeline
+from src.utils.logging import (
+    add_logging_arguments,
+    configure_logging_from_args,
+    get_logger,
+)
+
+logger = get_logger(__name__)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -62,6 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional compute device override.",
     )
+    add_logging_arguments(parser)
     return parser
 
 
@@ -74,11 +81,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     Returns:
         Process exit code (``0`` on success, ``1`` on failure).
     """
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
     args = build_parser().parse_args(argv)
+    configure_logging_from_args(args)
 
     try:
         config_path = resolve_repo_path(args.config)
@@ -88,12 +92,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             resolve_repo_path(args.output_dir) if args.output_dir is not None else None
         )
 
-        logging.info("Loading Stage 1 training config: %s", config_path)
+        logger.info("Loading Stage 1 training config: %s", config_path)
         config = load_training_config(config_path)
         if args.device is not None:
             config["device"] = args.device
 
-        logging.info("Loading dataset: %s", dataset_path)
+        logger.info("Loading dataset: %s", dataset_path)
         if not dataset_path.exists():
             raise FileNotFoundError(f"Dataset CSV not found: {dataset_path}")
         dataset_df = pd.read_csv(dataset_path)
@@ -104,14 +108,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             experiment_name=args.experiment_name,
         )
         results = pipeline.run_full_pipeline(save_dir=save_dir, output_dir=output_dir)
-        logging.info(
+        logger.info(
             "Stage 1 completed successfully. Artifacts saved to: %s",
             results.get("saved_to"),
         )
         return 0
 
     except Exception as exc:
-        logging.error("Stage 1 failed (%s): %s", type(exc).__name__, exc)
+        logger.error("Stage 1 failed (%s): %s", type(exc).__name__, exc)
         return 1
 
 

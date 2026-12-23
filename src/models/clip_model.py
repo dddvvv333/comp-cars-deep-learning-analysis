@@ -6,7 +6,6 @@ multimodal embedding extraction, and cross-modal retrieval evaluation.
 
 from __future__ import annotations
 
-import logging
 import warnings
 from collections.abc import Sequence
 from pathlib import Path
@@ -26,6 +25,7 @@ from src.config.defaults import (
     DEFAULT_PIN_MEMORY,
     DEFAULT_USE_AMP,
 )
+from src.utils.logging import get_logger, log_metrics
 
 from .base import setup_amp_scaler, validate_common_model_params
 from .metric_learning_losses import CLIPLoss
@@ -37,7 +37,7 @@ __all__ = [
 ]
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 
 class CLIPModelError(Exception):
@@ -113,8 +113,8 @@ class MultiViewCLIPModel(nn.Module):
         self.contrastive_criterion = CLIPLoss()
         self.model.to(self.device)
 
-        logging.info(f"Initialized {self.__class__.__name__}: {self.name}")
-        logging.info(f"Base model: {self.model_name}")
+        logger.info(f"Initialized {self.__class__.__name__}: {self.name}")
+        logger.info(f"Base model: {self.model_name}")
 
     def _validate_parameters(
         self,
@@ -162,7 +162,7 @@ class MultiViewCLIPModel(nn.Module):
                 self.device
             )
             processor = CLIPProcessor.from_pretrained(hf_model_name)
-            logging.info(f"CLIP model loaded: {hf_model_name}")
+            logger.info(f"CLIP model loaded: {hf_model_name}")
             return model, processor
         except Exception as exc:
             raise CLIPModelError(
@@ -281,7 +281,7 @@ class MultiViewCLIPModel(nn.Module):
         """Freeze all CLIP model parameters."""
         for param in self.model.parameters():
             param.requires_grad = False
-        logging.debug("All CLIP model parameters frozen")
+        logger.debug("All CLIP model parameters frozen")
 
     def unfreeze_text_encoder(self, num_layers: int = -1) -> None:
         """Unfreeze the text encoder layers.
@@ -294,19 +294,19 @@ class MultiViewCLIPModel(nn.Module):
         if num_layers == -1:
             for param in self.model.text_model.parameters():
                 param.requires_grad = True
-            logging.debug("Text encoder fully unfrozen")
+            logger.debug("Text encoder fully unfrozen")
         else:
             text_layers = self.model.text_model.encoder.layers
             for layer in text_layers[-num_layers:]:
                 for param in layer.parameters():
                     param.requires_grad = True
-            logging.debug(f"Last {num_layers} text encoder layer(s) unfrozen")
+            logger.debug(f"Last {num_layers} text encoder layer(s) unfrozen")
 
         for param in self.model.text_model.final_layer_norm.parameters():
             param.requires_grad = True
         for param in self.model.text_projection.parameters():
             param.requires_grad = True
-        logging.debug("Text final LayerNorm and text projection enabled")
+        logger.debug("Text final LayerNorm and text projection enabled")
 
     def unfreeze_vision_final_layers(self, num_layers: int = 1) -> None:
         """Unfreeze the final layers of the vision encoder.
@@ -320,20 +320,20 @@ class MultiViewCLIPModel(nn.Module):
         if num_layers == -1:
             for param in self.model.vision_model.parameters():
                 param.requires_grad = True
-            logging.info(
+            logger.info(
                 f"All vision encoder layers unfrozen ({len(vision_layers)} layers)"
             )
         else:
             for layer in vision_layers[-num_layers:]:
                 for param in layer.parameters():
                     param.requires_grad = True
-            logging.debug(f"Last {num_layers} vision encoder layer(s) unfrozen")
+            logger.debug(f"Last {num_layers} vision encoder layer(s) unfrozen")
 
         for param in self.model.vision_model.post_layernorm.parameters():
             param.requires_grad = True
         for param in self.model.visual_projection.parameters():
             param.requires_grad = True
-        logging.debug("Vision post-LayerNorm and visual projection enabled")
+        logger.debug("Vision post-LayerNorm and visual projection enabled")
 
     def get_trainable_params_count(self) -> dict[str, int]:
         """Count total, trainable, and frozen parameters.
@@ -414,7 +414,7 @@ class MultiViewCLIPModel(nn.Module):
             )
 
             use_amp, scaler = setup_amp_scaler(self.device, use_amp)
-            logging.info(
+            logger.info(
                 f"Starting fine-tuning: epochs={epochs}, warmup={warmup_steps}, "
                 f"AMP={use_amp}"
             )
@@ -443,13 +443,18 @@ class MultiViewCLIPModel(nn.Module):
                 history["val_recall@5"].append(val_recalls[5])
 
                 current_metric = val_recalls[1]
-                logging.info(
-                    f"Epoch {epoch + 1}/{epochs} | "
-                    f"Train Loss: {train_loss:.4f} | "
-                    f"Val Loss: {val_loss:.4f} | "
-                    f"Recall@1: {val_recalls[1]:.2f}% | "
-                    f"Recall@3: {val_recalls[3]:.2f}% | "
-                    f"Recall@5: {val_recalls[5]:.2f}%"
+                log_metrics(
+                    {
+                        "train_loss": float(train_loss),
+                        "val_loss": float(val_loss),
+                        "val_recall@1": float(val_recalls[1]),
+                        "val_recall@3": float(val_recalls[3]),
+                        "val_recall@5": float(val_recalls[5]),
+                    },
+                    epoch=epoch + 1,
+                    phase="clip_train",
+                    prefix=f"Epoch {epoch + 1}/{epochs}",
+                    logger=logger,
                 )
 
                 if current_metric > best_val_metric:
@@ -462,7 +467,7 @@ class MultiViewCLIPModel(nn.Module):
                             k: v.cpu().clone()
                             for k, v in self.model.state_dict().items()
                         }
-                        logging.info(
+                        logger.info(
                             f"Best model saved to memory (epoch {epoch + 1}, "
                             f"recall@1={current_metric:.2f}%)"
                         )
@@ -471,13 +476,13 @@ class MultiViewCLIPModel(nn.Module):
                         self._save_checkpoint(
                             checkpoint_dir, epoch, current_metric, "best"
                         )
-                        logging.info(
+                        logger.info(
                             f"Checkpoint saved: "
                             f"{checkpoint_dir}/checkpoint_epoch{epoch}_best.pth"
                         )
                 elif early_stopping:
                     patience_counter += 1
-                    logging.debug(
+                    logger.debug(
                         f"No improvement "
                         f"(patience: {patience_counter}/{early_stop_patience})"
                     )
@@ -487,25 +492,25 @@ class MultiViewCLIPModel(nn.Module):
                     and early_stop_patience is not None
                     and patience_counter >= early_stop_patience
                 ):
-                    logging.info(f"Early stopping at epoch {epoch + 1}")
-                    logging.info(
+                    logger.info(f"Early stopping at epoch {epoch + 1}")
+                    logger.info(
                         f"Best recall@1: {best_val_metric:.2f}% "
                         f"at epoch {best_epoch + 1}"
                     )
-                    logging.info(f"Epochs without improvement: {patience_counter}")
+                    logger.info(f"Epochs without improvement: {patience_counter}")
                     break
 
             if restore_best_weights and best_model_state is not None:
-                logging.info(
+                logger.info(
                     f"Restoring best model (epoch {best_epoch + 1}, "
                     f"recall@1={best_val_metric:.2f}%)"
                 )
                 self.model.load_state_dict(best_model_state)
                 self.model.to(self.device)
             else:
-                logging.info(f"Using final epoch weights (epoch {last_epoch + 1})")
+                logger.info(f"Using final epoch weights (epoch {last_epoch + 1})")
 
-            logging.info("Fine-tuning complete.")
+            logger.info("Fine-tuning complete.")
             return history
 
         except Exception as exc:
@@ -689,7 +694,7 @@ class MultiViewCLIPModel(nn.Module):
             raise ValueError(f"Unsupported phase '{phase}'. Use 'text' or 'vision'.")
 
         params_info = self.get_trainable_params_count()
-        logging.info(
+        logger.info(
             f"Phase '{phase}': {params_info['trainable']:,} trainable params "
             f"out of {params_info['total']:,} total"
         )
@@ -761,7 +766,7 @@ class MultiViewCLIPModel(nn.Module):
             "recall@3": recalls.get(3, 0.0),
             "recall@5": recalls.get(5, 0.0),
         }
-        logging.info(
+        logger.info(
             f"Evaluation: Loss = {avg_loss:.4f} | "
             f"Recall@1 = {results['recall@1']:.2f}% | "
             f"Recall@3 = {results['recall@3']:.2f}% | "
@@ -784,7 +789,7 @@ class MultiViewCLIPModel(nn.Module):
             **kwargs,
         }
         torch.save(checkpoint, save_path)
-        logging.info(f"Model saved to: {save_path}")
+        logger.info(f"Model saved to: {save_path}")
 
     def load_model(self, load_path: str | Path) -> dict[str, Any]:
         """Load a previously saved checkpoint.
@@ -804,7 +809,7 @@ class MultiViewCLIPModel(nn.Module):
 
         checkpoint: dict[str, Any] = torch.load(load_path, map_location=self.device)
         self.model.load_state_dict(checkpoint["model_state_dict"])
-        logging.info(f"Model loaded from: {load_path}")
+        logger.info(f"Model loaded from: {load_path}")
         return checkpoint
 
     def _save_checkpoint(

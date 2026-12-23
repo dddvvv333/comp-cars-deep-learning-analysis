@@ -10,27 +10,30 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.utils.logging import configure_logging, get_logger
+
+configure_logging()
+logger = get_logger(__name__)
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "results/analysis/data/architecture_scaling"
 OUTPUT_DIR = REPO_ROOT / "results/analysis"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-print("=" * 80)
-print("STATISTICAL ANALYSIS - ARCHITECTURE SCALING")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("STATISTICAL ANALYSIS - ARCHITECTURE SCALING")
+logger.info("=" * 80)
 
 df = pd.read_csv(DATA_DIR / "architecture_scaling_results.csv")
-print(f"Loaded data: {len(df)} configurations\n")
+logger.info(f"Loaded data: {len(df)} configurations\n")
 
 resnet_df = df[df["architecture"].str.contains("ResNet", na=False)].copy()
 vit_df = df[df["architecture"].str.contains("ViT-B/", na=False)].copy()
 clip_df = df[df["architecture"].str.contains("CLIP", na=False)].copy()
 
-print("=" * 80)
-print("SUMMARY BY ARCHITECTURE")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("SUMMARY BY ARCHITECTURE")
+logger.info("=" * 80)
 
 for _, row in df.iterrows():
     arch = row["architecture"]
@@ -40,21 +43,19 @@ for _, row in df.iterrows():
     pure_pct = row["finetuned_pure_percentage"]
     duration = row["duration_minutes"]
 
-    print(f"{arch} ({criterion if pd.notna(criterion) else 'N/A'}):")
-    print(
+    logger.info(f"{arch} ({criterion if pd.notna(criterion) else 'N/A'}):")
+    logger.info(
         f"  Recall@1: {recall1:.2f}%"
         if pd.notna(recall1) and recall1 > 1
         else f"  Recall@1: {recall1 * 100:.2f}%"
     )
-    print(f"  ARI: {ari:.4f}")
-    print(f"  Pure Clusters: {pure_pct:.1f}%")
-    print(f"  Duration: {duration:.1f} min")
-    print()
+    logger.info(f"  ARI: {ari:.4f}")
+    logger.info(f"  Pure Clusters: {pure_pct:.1f}%")
+    logger.info(f"  Duration: {duration:.1f} min")
 
-print("=" * 80)
-print("RESNET COMPARISON: 50 vs 101")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("RESNET COMPARISON: 50 vs 101")
+logger.info("=" * 80)
 
 if len(resnet_df) == 2:
     resnet50 = resnet_df[resnet_df["architecture"] == "ResNet50"].iloc[0]
@@ -67,33 +68,30 @@ if len(resnet_df) == 2:
     )
     time_diff = resnet101["duration_minutes"] - resnet50["duration_minutes"]
 
-    print("Differences (ResNet101 - ResNet50):")
+    logger.info("Differences (ResNet101 - ResNet50):")
     r_pct = recall_diff / resnet50["best_val_recall@1"] * 100
     p_pct = pure_diff / resnet50["finetuned_pure_percentage"] * 100
     t_pct = time_diff / resnet50["duration_minutes"] * 100
-    print(f"  d Recall@1: {recall_diff:+.2f}% ({r_pct:+.1f}%)")
-    print(
+    logger.info(f"  d Recall@1: {recall_diff:+.2f}% ({r_pct:+.1f}%)")
+    logger.info(
         f"  d ARI: {ari_diff:+.4f} ({ari_diff / resnet50['finetuned_ari'] * 100:+.1f}%)"
     )
-    print(f"  d Pure%: {pure_diff:+.1f}% ({p_pct:+.1f}%)")
-    print(f"  d Time: {time_diff:+.1f} min ({t_pct:+.1f}%)")
-    print()
+    logger.info(f"  d Pure%: {pure_diff:+.1f}% ({p_pct:+.1f}%)")
+    logger.info(f"  d Time: {time_diff:+.1f} min ({t_pct:+.1f}%)")
 
     if recall_diff > 0:
-        print("ResNet101 improves Recall@1")
+        logger.info("ResNet101 improves Recall@1")
     else:
-        print("ResNet101 does NOT improve Recall@1")
+        logger.info("ResNet101 does NOT improve Recall@1")
 
     if ari_diff > 0:
-        print("ResNet101 improves ARI")
+        logger.info("ResNet101 improves ARI")
     else:
-        print("ResNet101 does NOT improve ARI")
-    print()
+        logger.info("ResNet101 does NOT improve ARI")
 
-print("=" * 80)
-print("VIT COMPARISON: B/32 vs B/16")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("VIT COMPARISON: B/32 vs B/16")
+logger.info("=" * 80)
 
 if len(vit_df) == 2:
     vitb32 = vit_df[vit_df["architecture"] == "ViT-B/32"].iloc[0]
@@ -106,33 +104,30 @@ if len(vit_df) == 2:
     )
     time_diff = vitb16["duration_minutes"] - vitb32["duration_minutes"]
 
-    print("Differences (ViT-B/16 - ViT-B/32):")
+    logger.info("Differences (ViT-B/16 - ViT-B/32):")
     r_pct = recall_diff / vitb32["best_val_recall@1"] * 100
     p_pct = pure_diff / vitb32["finetuned_pure_percentage"] * 100
     t_pct = time_diff / vitb32["duration_minutes"] * 100
-    print(f"  d Recall@1: {recall_diff:+.2f}% ({r_pct:+.1f}%)")
-    print(
+    logger.info(f"  d Recall@1: {recall_diff:+.2f}% ({r_pct:+.1f}%)")
+    logger.info(
         f"  d ARI: {ari_diff:+.4f} ({ari_diff / vitb32['finetuned_ari'] * 100:+.1f}%)"
     )
-    print(f"  d Pure%: {pure_diff:+.1f}% ({p_pct:+.1f}%)")
-    print(f"  d Time: {time_diff:+.1f} min ({t_pct:+.1f}%)")
-    print()
+    logger.info(f"  d Pure%: {pure_diff:+.1f}% ({p_pct:+.1f}%)")
+    logger.info(f"  d Time: {time_diff:+.1f} min ({t_pct:+.1f}%)")
 
     if recall_diff > 0:
-        print("ViT-B/16 improves Recall@1")
+        logger.info("ViT-B/16 improves Recall@1")
     else:
-        print("ViT-B/16 does NOT improve Recall@1")
+        logger.info("ViT-B/16 does NOT improve Recall@1")
 
     if ari_diff > 0:
-        print("ViT-B/16 improves ARI")
+        logger.info("ViT-B/16 improves ARI")
     else:
-        print("ViT-B/16 does NOT improve ARI")
-    print()
+        logger.info("ViT-B/16 does NOT improve ARI")
 
-print("=" * 80)
-print("OVERALL RANKING")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("OVERALL RANKING")
+logger.info("=" * 80)
 
 df_sorted = df.copy()
 df_sorted["recall_display"] = df_sorted["best_val_recall@1"].apply(
@@ -140,59 +135,62 @@ df_sorted["recall_display"] = df_sorted["best_val_recall@1"].apply(
 )
 df_sorted = df_sorted.sort_values("recall_display", ascending=False)
 
-print("Ranking by Recall@1:")
+logger.info("Ranking by Recall@1:")
 for i, (_, row) in enumerate(df_sorted.iterrows(), 1):
     arch = row["architecture"]
     recall = row["recall_display"]
-    print(f"  {i}. {arch}: {recall:.2f}%")
-print()
+    logger.info(f"  {i}. {arch}: {recall:.2f}%")
 
 df_sorted_ari = df.sort_values("finetuned_ari", ascending=False)
-print("Ranking by ARI:")
+logger.info("Ranking by ARI:")
 for i, (_, row) in enumerate(df_sorted_ari.iterrows(), 1):
     arch = row["architecture"]
     ari = row["finetuned_ari"]
-    print(f"  {i}. {arch}: {ari:.4f}")
-print()
+    logger.info(f"  {i}. {arch}: {ari:.4f}")
 
 df_sorted_pure = df.sort_values("finetuned_pure_percentage", ascending=False)
-print("Ranking by % Pure Clusters:")
+logger.info("Ranking by % Pure Clusters:")
 for i, (_, row) in enumerate(df_sorted_pure.iterrows(), 1):
     arch = row["architecture"]
     pure = row["finetuned_pure_percentage"]
-    print(f"  {i}. {arch}: {pure:.1f}%")
-print()
+    logger.info(f"  {i}. {arch}: {pure:.1f}%")
 
-print("=" * 80)
-print("CONCLUSIONS")
-print("=" * 80)
-print()
+logger.info("=" * 80)
+logger.info("CONCLUSIONS")
+logger.info("=" * 80)
 
-print("1. ResNet scaling:")
+logger.info("1. ResNet scaling:")
 if len(resnet_df) == 2:
     if recall_diff < 0:
-        print(f"   - ResNet101 has LOWER recall than ResNet50 ({recall_diff:.2f}%)")
-        print("   - The capacity increase does NOT translate into better retrieval")
+        logger.info(
+            f"   - ResNet101 has LOWER recall than ResNet50 ({recall_diff:.2f}%)"
+        )
+        logger.info(
+            "   - The capacity increase does NOT translate into better retrieval"
+        )
     else:
-        print(f"   - ResNet101 has HIGHER recall than ResNet50 (+{recall_diff:.2f}%)")
-print()
+        logger.info(
+            f"   - ResNet101 has HIGHER recall than ResNet50 (+{recall_diff:.2f}%)"
+        )
 
-print("2. ViT scaling:")
+logger.info("2. ViT scaling:")
 if len(vit_df) == 2:
     if recall_diff > 0:
-        print(f"   - ViT-B/16 has HIGHER recall than ViT-B/32 (+{recall_diff:.2f}%)")
-        print("   - Higher patch resolution improves retrieval")
+        logger.info(
+            f"   - ViT-B/16 has HIGHER recall than ViT-B/32 (+{recall_diff:.2f}%)"
+        )
+        logger.info("   - Higher patch resolution improves retrieval")
     else:
-        print(f"   - ViT-B/16 has LOWER recall than ViT-B/32 ({recall_diff:.2f}%)")
-print()
+        logger.info(
+            f"   - ViT-B/16 has LOWER recall than ViT-B/32 ({recall_diff:.2f}%)"
+        )
 
-print("3. Comparison against CLIP:")
+logger.info("3. Comparison against CLIP:")
 if len(clip_df) > 0:
     clip_recall = clip_df.iloc[0]["best_val_recall@1"]
     clip_recall_pct = clip_recall if clip_recall > 1 else clip_recall * 100
-    print(f"   - CLIP-ViT-B/32: {clip_recall_pct:.2f}% recall")
-    print(f"   - CLIP-ViT-B/32: {clip_df.iloc[0]['finetuned_ari']:.4f} ARI")
-    print("   - CLIP has the best ARI across all architectures")
-print()
+    logger.info(f"   - CLIP-ViT-B/32: {clip_recall_pct:.2f}% recall")
+    logger.info(f"   - CLIP-ViT-B/32: {clip_df.iloc[0]['finetuned_ari']:.4f} ARI")
+    logger.info("   - CLIP has the best ARI across all architectures")
 
-print("=" * 80)
+logger.info("=" * 80)

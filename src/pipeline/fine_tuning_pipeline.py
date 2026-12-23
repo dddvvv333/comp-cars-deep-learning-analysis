@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import os
 import warnings
 from collections.abc import Iterable
@@ -55,9 +54,15 @@ from src.models.clip_model import create_clip_model
 from src.models.metric_learning_losses import create_metric_learning_loss
 from src.models.vision_model import create_vision_model
 from src.utils.json_utils import safe_json_dump
+from src.utils.logging import (
+    MetricLogger,
+    experiment_log_files,
+    get_logger,
+    log_context,
+)
 
 warnings.filterwarnings("ignore")
-logging.getLogger(__name__).addHandler(logging.NullHandler())
+logger = get_logger(__name__)
 
 os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
@@ -160,7 +165,7 @@ class FineTuningPipeline:
             "experiment_name": self.experiment_name,
             "start_time": datetime.now().isoformat(),
         }
-        logging.info(
+        logger.info(
             f"Initialized FineTuningPipeline: {self.experiment_name} "
             f"(model_type={self.model_type})"
         )
@@ -186,7 +191,7 @@ class FineTuningPipeline:
         sampling_strategy = self.config.get("sampling_strategy", "standard")
         if sampling_strategy == "standard" and objective == "metric_learning":
             sampling_strategy = "pk"
-            logging.info(
+            logger.info(
                 f"Auto-configuring sampling_strategy='pk' for objective='{objective}'"
             )
 
@@ -216,7 +221,7 @@ class FineTuningPipeline:
             oneshot_ratio=self.config.get("oneshot_ratio", 0.1),
         )
 
-        logging.info(
+        logger.info(
             f"Dataset created with objective='{objective}', "
             f"sampling_strategy='{sampling_strategy}'"
         )
@@ -288,7 +293,7 @@ class FineTuningPipeline:
                 "Model not created. Run create_model() first."
             )
 
-        logging.info(f"Extracting {label} embeddings...")
+        logger.info(f"Extracting {label} embeddings...")
         embeddings: torch.Tensor = self.model.extract_val_embeddings()
         evaluation = self.model.evaluate()
 
@@ -298,12 +303,12 @@ class FineTuningPipeline:
         }
         self.results[embeddings_key] = embeddings
 
-        logging.info(f"{label.capitalize()} embeddings extracted: {embeddings.shape}")
+        logger.info(f"{label.capitalize()} embeddings extracted: {embeddings.shape}")
         if "accuracy" in evaluation:
-            logging.info(f"{label.capitalize()} accuracy: {evaluation['accuracy']:.4f}")
+            logger.info(f"{label.capitalize()} accuracy: {evaluation['accuracy']:.4f}")
         elif "recall@1" in evaluation:
-            logging.info(f"{label.capitalize()} Recall@1: {evaluation['recall@1']:.4f}")
-            logging.info(f"{label.capitalize()} Recall@5: {evaluation['recall@5']:.4f}")
+            logger.info(f"{label.capitalize()} Recall@1: {evaluation['recall@1']:.4f}")
+            logger.info(f"{label.capitalize()} Recall@5: {evaluation['recall@5']:.4f}")
 
         return embeddings
 
@@ -391,20 +396,20 @@ class FineTuningPipeline:
                 embedding_dim=actual_embedding_dim,
                 **criterion_config,
             )
-            logging.info(
+            logger.info(
                 f"Criterion '{loss_type}' created using pytorch-metric-learning "
                 f"(classes: {num_training_classes})"
             )
         else:
             if self.model.objective != "classification":
-                logging.warning(
+                logger.warning(
                     f"Using criterion '{loss_type}' with "
                     f"objective='{self.model.objective}'. "
                     "Consider using an appropriate metric-learning criterion instead."
                 )
             criterion_cls = getattr(torch.nn, loss_type)
             criterion = criterion_cls()
-            logging.info(f"Criterion '{loss_type}' created using torch.nn")
+            logger.info(f"Criterion '{loss_type}' created using torch.nn")
 
         criterion.to(self.model.device)
 
@@ -461,7 +466,7 @@ class FineTuningPipeline:
                     schedulers=[warmup_scheduler, cosine_scheduler],
                     milestones=[warmup_epochs],
                 )
-                logging.info(
+                logger.info(
                     f"Using cosine scheduler with warmup: {warmup_epochs} warmup "
                     f"epochs, {num_epochs - warmup_epochs} cosine epochs"
                 )
@@ -473,14 +478,14 @@ class FineTuningPipeline:
                     patience=3,
                     min_lr=base_lr * 0.001,
                 )
-                logging.info("Using ReduceLROnPlateau scheduler")
+                logger.info("Using ReduceLROnPlateau scheduler")
             else:
                 scheduler = CosineAnnealingLR(
                     optimizer,
                     T_max=num_epochs,
                     eta_min=base_lr * 0.01,
                 )
-                logging.info("Using standard CosineAnnealingLR scheduler")
+                logger.info("Using standard CosineAnnealingLR scheduler")
 
         early_stopping = None
         if self.config.get("use_early_stopping", DEFAULT_USE_EARLY_STOPPING):
@@ -536,7 +541,7 @@ class FineTuningPipeline:
 
         training_history: dict[str, Any] = {}
         for phase_name, phase_params in clip_finetuning_phases.items():
-            logging.info(f"Starting phase: {phase_name}")
+            logger.info(f"Starting phase: {phase_name}")
             phase_type = phase_params.get("type", "text")
             phase_lr = float(phase_params.get("lr", 1e-5))
             phase_num_vision_layers = int(phase_params.get("num_vision_layers", 1))
@@ -567,7 +572,7 @@ class FineTuningPipeline:
             )
 
             params_info = self.model.get_trainable_params_count()
-            logging.info(
+            logger.info(
                 f"Phase '{phase_type}': {params_info['trainable']:,} trainable "
                 f"parameters out of {params_info['total']:,} total"
             )
@@ -580,7 +585,7 @@ class FineTuningPipeline:
                 save_best=bool(phase_params.get("save_best", True)),
                 use_amp=use_amp,
             )
-            logging.info(f"Phase {phase_name} complete")
+            logger.info(f"Phase {phase_name} complete")
 
         self.results["finetuning"] = {"training_history": training_history}
         return training_history
@@ -611,7 +616,7 @@ class FineTuningPipeline:
             else Path(save_dir) / self.experiment_name
         )
         experiment_dir.mkdir(parents=True, exist_ok=True)
-        logging.info(f"Saving results to: {experiment_dir}")
+        logger.info(f"Saving results to: {experiment_dir}")
 
         safe_json_dump(self.config, experiment_dir / "config.json")
         self.results["end_time"] = datetime.now().isoformat()
@@ -664,7 +669,7 @@ class FineTuningPipeline:
                 experiment_dir / "dataset_stats.csv", index=False
             )
 
-        logging.info(f"Results saved to directory: {experiment_dir}")
+        logger.info(f"Results saved to directory: {experiment_dir}")
         return experiment_dir
 
     def run_full_pipeline(
@@ -674,6 +679,10 @@ class FineTuningPipeline:
         output_dir: str | Path | None = None,
     ) -> dict[str, Any]:
         """Execute the full Stage 1 fine-tuning and extraction pipeline.
+
+        Also records structured logs and ML metrics (``run.log``,
+        ``events.jsonl``, and ``metrics.jsonl``) inside the experiment
+        directory.
 
         Args:
             save_dir: Base output directory when ``output_dir`` is omitted.
@@ -685,66 +694,84 @@ class FineTuningPipeline:
         Raises:
             FineTuningPipelineError: If any stage fails.
         """
-        logging.info(f"Starting full pipeline: {self.experiment_name}")
-        try:
-            self.create_dataset()
-            self.create_model()
-            self.extract_baseline_embeddings()
-            self.run_finetuning()
-            self.extract_finetuned_embeddings()
+        experiment_dir = (
+            Path(output_dir)
+            if output_dir is not None
+            else Path(save_dir) / self.experiment_name
+        )
+        with (
+            log_context(stage="training", experiment=self.experiment_name),
+            experiment_log_files(experiment_dir),
+        ):
+            metric_logger = MetricLogger(
+                experiment_dir / "metrics.jsonl", logger=logger
+            )
+            logger.info(f"Starting full pipeline: {self.experiment_name}")
+            metric_logger.log_hyperparams(self.config)
+            try:
+                self.create_dataset()
+                self.create_model()
+                self.extract_baseline_embeddings()
+                self.run_finetuning()
+                self.extract_finetuned_embeddings()
 
-            baseline_eval = self.results["baseline"]["evaluation"]
-            finetuned_eval = self.results["finetuned"]["evaluation"]
+                baseline_eval = self.results["baseline"]["evaluation"]
+                finetuned_eval = self.results["finetuned"]["evaluation"]
 
-            if "accuracy" in baseline_eval:
-                baseline_metric = baseline_eval["accuracy"]
-                finetuned_metric = finetuned_eval["accuracy"]
-                metric_name = "accuracy"
-            elif "recall@1" in baseline_eval:
-                baseline_metric = baseline_eval["recall@1"]
-                finetuned_metric = finetuned_eval["recall@1"]
-                metric_name = "recall@1"
-            else:
-                raise FineTuningPipelineError(
-                    "No valid metric found in evaluation results"
+                if "accuracy" in baseline_eval:
+                    baseline_metric = baseline_eval["accuracy"]
+                    finetuned_metric = finetuned_eval["accuracy"]
+                    metric_name = "accuracy"
+                elif "recall@1" in baseline_eval:
+                    baseline_metric = baseline_eval["recall@1"]
+                    finetuned_metric = finetuned_eval["recall@1"]
+                    metric_name = "recall@1"
+                else:
+                    raise FineTuningPipelineError(
+                        "No valid metric found in evaluation results"
+                    )
+
+                improvement = finetuned_metric - baseline_metric
+                improvement_percentage = (
+                    (improvement / baseline_metric) * 100.0
+                    if baseline_metric > 0
+                    else 0.0
                 )
 
-            improvement = finetuned_metric - baseline_metric
-            improvement_percentage = (
-                (improvement / baseline_metric) * 100.0 if baseline_metric > 0 else 0.0
-            )
+                self.results["summary"] = {
+                    "metric_name": metric_name,
+                    f"baseline_{metric_name}": baseline_metric,
+                    f"finetuned_{metric_name}": finetuned_metric,
+                    f"{metric_name}_improvement": improvement,
+                    "improvement_percentage": improvement_percentage,
+                    "objective": self.model.objective,
+                }
 
-            self.results["summary"] = {
-                "metric_name": metric_name,
-                f"baseline_{metric_name}": baseline_metric,
-                f"finetuned_{metric_name}": finetuned_metric,
-                f"{metric_name}_improvement": improvement,
-                "improvement_percentage": improvement_percentage,
-                "objective": self.model.objective,
-            }
+                if "recall@5" in baseline_eval:
+                    self.results["summary"]["baseline_recall@5"] = baseline_eval[
+                        "recall@5"
+                    ]
+                    self.results["summary"]["finetuned_recall@5"] = finetuned_eval[
+                        "recall@5"
+                    ]
+                    self.results["summary"]["recall@5_improvement"] = (
+                        finetuned_eval["recall@5"] - baseline_eval["recall@5"]
+                    )
 
-            if "recall@5" in baseline_eval:
-                self.results["summary"]["baseline_recall@5"] = baseline_eval["recall@5"]
-                self.results["summary"]["finetuned_recall@5"] = finetuned_eval[
-                    "recall@5"
-                ]
-                self.results["summary"]["recall@5_improvement"] = (
-                    finetuned_eval["recall@5"] - baseline_eval["recall@5"]
+                logger.info(
+                    f"{metric_name} improvement: {improvement:.4f} "
+                    f"({improvement_percentage:.2f}%)"
                 )
+                metric_logger.log_summary(self.results["summary"])
 
-            logging.info(
-                f"{metric_name} improvement: {improvement:.4f} "
-                f"({improvement_percentage:.2f}%)"
-            )
+                saved_dir = self.save_results(save_dir=save_dir, output_dir=output_dir)
+                self.results["saved_to"] = str(saved_dir)
+                return self.results
 
-            saved_dir = self.save_results(save_dir=save_dir, output_dir=output_dir)
-            self.results["saved_to"] = str(saved_dir)
-            return self.results
-
-        except Exception as exc:
-            logging.error(f"Error in pipeline: {exc}")
-            self.results["error"] = str(exc)
-            raise FineTuningPipelineError(f"Error running pipeline: {exc}") from exc
+            except Exception as exc:
+                logger.error(f"Error in pipeline: {exc}")
+                self.results["error"] = str(exc)
+                raise FineTuningPipelineError(f"Error running pipeline: {exc}") from exc
 
     def __str__(self) -> str:
         """Return a readable string representation of the pipeline.
