@@ -4,7 +4,6 @@ Analyzes model generalization capacity under one-shot test classes.
 """
 
 import json
-import warnings
 from collections import Counter
 from pathlib import Path
 
@@ -17,7 +16,6 @@ from src.utils.logging import configure_logging, get_logger
 configure_logging()
 logger = get_logger(__name__)
 
-warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

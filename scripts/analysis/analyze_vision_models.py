@@ -3,7 +3,6 @@
 Generates comparative analysis across models, objectives, loss functions, and views.
 """
 
-import warnings
 from pathlib import Path
 
 import pandas as pd
@@ -12,7 +11,6 @@ from src.utils.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
 
-warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

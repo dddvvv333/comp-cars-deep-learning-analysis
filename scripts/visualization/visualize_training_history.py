@@ -5,7 +5,6 @@ FIXED: Automatically detects whether to use accuracy or recall based on objectiv
 """
 
 import json
-import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -15,7 +14,6 @@ from src.utils.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
 
-warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

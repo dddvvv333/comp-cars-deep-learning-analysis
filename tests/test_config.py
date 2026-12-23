@@ -179,3 +179,21 @@ class TestConfigSchemasAndOverrides:
             config_pkg.ClusteringConfig(clustering_methods=["kmeans"])
         with pytest.raises(config_pkg.ConfigError, match="optuna_n_jobs"):
             config_pkg.ClusteringConfig(optuna_n_jobs=0)
+
+    @pytest.mark.unit
+    def test_schema_model_validate_and_json_schema(self) -> None:
+        """Exposes Pydantic-like model_validate and JSON Schema Draft 2020-12."""
+        t_cfg = config_pkg.TrainingConfig.model_validate({"batch_size": 16})
+        assert t_cfg.batch_size == 16
+        t_schema = config_pkg.TrainingConfig.to_json_schema()
+        assert t_schema["title"] == "TrainingConfig"
+        assert t_schema["type"] == "object"
+        assert t_schema["properties"]["batch_size"]["minimum"] == 1
+        assert "objective" in t_schema["properties"]
+
+        c_cfg = config_pkg.ClusteringConfig.model_validate({"reducer_trials": 5})
+        assert c_cfg.reducer_trials == 5
+        c_schema = config_pkg.ClusteringConfig.to_json_schema()
+        assert c_schema["title"] == "ClusteringConfig"
+        assert c_schema["properties"]["reducer_methods"]["items"]["type"] == "string"
+        assert c_schema["properties"]["optuna_n_jobs"]["minimum"] == 1

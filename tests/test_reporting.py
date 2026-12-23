@@ -33,7 +33,7 @@ def _write_fake_experiments(root: Path) -> tuple[Path, Path]:
                     "baseline_accuracy": 10.0,
                     "finetuned_accuracy": 85.5,
                 },
-                "provenance": {"package_version": "3.0.0", "git_commit": "abc1234"},
+                "provenance": {"package_version": "3.1.0", "git_commit": "abc1234"},
             }
         ),
         encoding="utf-8",
@@ -191,3 +191,113 @@ class TestEmbeddingIndexAndCLI:
             )
             == 0
         )
+
+    @pytest.mark.unit
+    def test_embedding_index_faiss_backend(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Supports optional FAISS IndexFlatIP backend and errors clearly if absent."""
+        import sys
+        import types
+
+        from src.reporting import EmbeddingIndex
+
+        emb = np.array([[1.0, 0.0], [0.9, 0.1], [0.0, 1.0]], dtype=np.float32)
+
+        # Missing faiss with explicit backend="faiss"
+        monkeypatch.setitem(sys.modules, "faiss", None)  # type: ignore[arg-type]
+        with pytest.raises(ImportError, match="faiss"):
+            EmbeddingIndex(emb, backend="faiss")
+
+        # Invalid backend
+        with pytest.raises(ValueError, match="backend"):
+            EmbeddingIndex(emb, backend="invalid")  # type: ignore[arg-type]
+
+        # Fake faiss module
+        class _FakeIndexFlatIP:
+            def __init__(self, _dim: int) -> None:
+                self._vecs: np.ndarray | None = None
+
+            def add(self, mat: np.ndarray) -> None:
+                self._vecs = mat.copy()
+
+            def search(
+                self, queries: np.ndarray, k: int
+            ) -> tuple[np.ndarray, np.ndarray]:
+                assert self._vecs is not None
+                scores = queries @ self._vecs.T
+                order = np.argsort(scores, axis=1)[:, ::-1][:, :k]
+                top_scores = np.take_along_axis(scores, order, axis=1)
+                return top_scores, order
+
+        fake_faiss = types.SimpleNamespace(IndexFlatIP=_FakeIndexFlatIP)
+        monkeypatch.setitem(sys.modules, "faiss", fake_faiss)
+
+        idx = EmbeddingIndex(emb, backend="faiss")
+        assert idx.backend == "faiss"
+        matches = idx.query_sample(0, top_k=2)
+        assert [m.index for m in matches] == [1, 2]
+
+        idx_auto = EmbeddingIndex(emb, backend="auto")
+        assert idx_auto.backend == "faiss"
+
+    @pytest.mark.unit
+    def test_extraction_and_plotting_primitives(self, tmp_path: Path) -> None:
+        """Verifies shared extraction and plotting helpers in src.reporting."""
+        import matplotlib.pyplot as plt
+        import pandas as pd
+
+        from src.reporting import (
+            annotate_bars,
+            apply_publication_style,
+            compute_duration_minutes,
+            create_config_key,
+            extract_class_overlap_metrics,
+            extract_cluster_quality_metrics,
+            normalize_recall_pct,
+            save_figure,
+        )
+
+        key1 = create_config_key({"views": ["front", "rear"], "model_name": "resnet50"})
+        key2 = create_config_key({"model_name": "resnet50", "views": ["front", "rear"]})
+        assert key1 == key2
+
+        assert compute_duration_minutes(None, "2026-01-01T00:00:00") is None
+        assert compute_duration_minutes("bad", "2026-01-01T00:00:00") is None
+        dur = compute_duration_minutes("2026-01-01T00:00:00", "2026-01-01T00:15:00")
+        assert dur == pytest.approx(15.0)
+
+        assert extract_cluster_quality_metrics({}) == {}
+        ca = {
+            "0": {"size": 10, "is_pure": True, "is_mixed": False, "is_dominant": True},
+            "1": {
+                "size": 5,
+                "is_pure": False,
+                "is_mixed": True,
+                "n_unique_models": 3,
+                "is_dominant": False,
+            },
+        }
+        q_sum = extract_cluster_quality_metrics(ca, summary_only=True)
+        assert q_sum["n_pure_clusters"] == 1
+        q_full = extract_cluster_quality_metrics(ca)
+        assert q_full["avg_models_per_mixed_cluster"] == pytest.approx(3.0)
+
+        assert extract_class_overlap_metrics([], summary_only=True) == {
+            "n_overlapping_classes": 0
+        }
+        assert extract_class_overlap_metrics([])["n_overlapping_classes"] == 0
+        ov = extract_class_overlap_metrics([{"class_name": "Civic", "n_clusters": 2}])
+        assert ov["max_clusters_per_overlapping_class"] == 2
+
+        apply_publication_style()
+        pcts = normalize_recall_pct(pd.Series([0.5, 72.5, np.nan]))
+        assert pcts.iloc[0] == pytest.approx(50.0)
+        assert pcts.iloc[1] == pytest.approx(72.5)
+        assert np.isnan(pcts.iloc[2])
+
+        fig, ax = plt.subplots()
+        bars = ax.bar(["A", "B"], [10.0, 20.0])
+        annotate_bars(ax, bars, fmt="{:.1f}%")
+        out_png = save_figure(fig, tmp_path / "plots" / "bar.png", dpi=72)
+        assert out_png.exists()

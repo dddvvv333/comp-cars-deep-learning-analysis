@@ -357,6 +357,45 @@ def sync_to_gcs(
     return cmd
 
 
+def stage_dataset_to_local(
+    source: str | Path,
+    scratch_dir: str | Path,
+) -> Path:
+    """Stage a dataset from GCS or a network/FUSE path into local scratch disk.
+
+    Args:
+        source: Source directory path or ``gs://...`` URI.
+        scratch_dir: Local fast-scratch destination directory.
+
+    Returns:
+        Resolved local :class:`~pathlib.Path` pointing to ``scratch_dir``.
+
+    Raises:
+        FileNotFoundError: If a local ``source`` directory does not exist.
+    """
+    scratch_path = Path(scratch_dir)
+    scratch_path.mkdir(parents=True, exist_ok=True)
+
+    if is_gcs_uri(source):
+        sync_from_gcs(str(source), scratch_path)
+        return scratch_path
+
+    src_path = Path(source)
+    if not src_path.is_dir():
+        raise FileNotFoundError(f"Dataset source directory does not exist: {src_path}")
+
+    if src_path.resolve() == scratch_path.resolve():
+        logger.debug("Dataset already at local scratch directory: %s", scratch_path)
+        return scratch_path
+
+    logger.info(
+        "Staging dataset to local scratch directory",
+        extra={"source": str(src_path), "destination": str(scratch_path)},
+    )
+    shutil.copytree(src_path, scratch_path, dirs_exist_ok=True)
+    return scratch_path
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Sync directories between local storage and Google Cloud Storage.",

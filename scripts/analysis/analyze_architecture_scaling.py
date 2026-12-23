@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.reporting.plotting import normalize_recall_pct
 from src.utils.logging import configure_logging, get_logger
 
 configure_logging()
@@ -130,9 +131,9 @@ logger.info("OVERALL RANKING")
 logger.info("=" * 80)
 
 df_sorted = df.copy()
-df_sorted["recall_display"] = df_sorted["best_val_recall@1"].apply(
-    lambda x: x if x > 1 else x * 100 if pd.notna(x) else 0
-)
+df_sorted["recall_display"] = normalize_recall_pct(
+    df_sorted["best_val_recall@1"]
+).fillna(0)
 df_sorted = df_sorted.sort_values("recall_display", ascending=False)
 
 logger.info("Ranking by Recall@1:")

@@ -11,6 +11,7 @@ from .gcs import (
     is_gcs_uri,
     parse_gcs_uri,
     resolve_vertex_ai_env,
+    stage_dataset_to_local,
     sync_from_gcs,
     sync_to_gcs,
 )
@@ -72,10 +73,11 @@ __all__ = [
     "safe_json_dump",
     "safe_json_dumps",
     "seed_everything",
+    "stage_dataset_to_local",
     "sync_from_gcs",
     "sync_to_gcs",
     "to_numpy",
 ]
 
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 __author__ = "Diego Vega"

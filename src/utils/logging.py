@@ -28,7 +28,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
@@ -614,6 +614,63 @@ class MetricLogger:
                 continue
             tag = f"{phase}/{key}" if phase else str(key)
             writer.add_scalar(tag, float(value), int(global_step))
+
+    def log_embeddings(
+        self,
+        embeddings: Any,
+        *,
+        metadata: Sequence[Any] | None = None,
+        tag: str = "embeddings",
+        global_step: int = 0,
+    ) -> bool:
+        """Write an embedding matrix to TensorBoard's Embedding Projector.
+
+        Args:
+            embeddings: 2-D tensor or array-like of shape ``(N, D)``.
+            metadata: Optional per-sample label strings aligned with rows.
+            tag: TensorBoard projector tag name.
+            global_step: Step index associated with the embedding snapshot.
+
+        Returns:
+            ``True`` when written to TensorBoard, ``False`` if unavailable or
+            if logging fails.
+        """
+        writer = self._get_tb_writer()
+        if writer is None:
+            return False
+        try:
+            import numpy as np
+
+            raw = (
+                embeddings.detach().cpu().numpy()
+                if hasattr(embeddings, "detach")
+                else embeddings
+            )
+            mat = np.asarray(raw, dtype=np.float32)
+            if mat.ndim != 2 or mat.shape[0] == 0:
+                self._logger.debug(
+                    "Skipping TensorBoard embedding log: "
+                    "expected 2-D non-empty array, got %s",
+                    mat.shape,
+                )
+                return False
+            meta_list = (
+                [str(item) for item in metadata] if metadata is not None else None
+            )
+            writer.add_embedding(
+                mat,
+                metadata=meta_list,
+                tag=tag,
+                global_step=int(global_step),
+            )
+            return True
+        except Exception as exc:
+            self._logger.debug(
+                "TensorBoard embedding logging skipped (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+            return False
 
     def close(self) -> None:
         """Flush and close the optional TensorBoard writer."""

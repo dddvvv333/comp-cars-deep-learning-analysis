@@ -42,8 +42,7 @@ class TestBuildCustomJobSpec:
         assert spec["scheduling"]["strategy"] == "SPOT"
         assert spec["serviceAccount"] == "workload@proj.iam.gserviceaccount.com"
         assert (
-            spec["tensorboard"]
-            == "projects/123/locations/us-central1/tensorboards/456"
+            spec["tensorboard"] == "projects/123/locations/us-central1/tensorboards/456"
         )
         assert (
             spec["baseOutputDirectory"]["outputUriPrefix"]
@@ -65,10 +64,7 @@ class TestBuildCustomJobSpec:
         assert pool["machineSpec"] == {"machineType": "c4-standard-16"}
         assert "acceleratorType" not in pool["machineSpec"]
         assert pool["containerSpec"]["args"][0] == "embeddings"
-        assert (
-            "/gcs/my-artifacts/experiments/clip_run"
-            in pool["containerSpec"]["args"]
-        )
+        assert "/gcs/my-artifacts/experiments/clip_run" in pool["containerSpec"]["args"]
         assert "/gcs/my-artifacts/results/clip_run" in pool["containerSpec"]["args"]
         assert "strategy" not in spec["scheduling"]
 
@@ -153,8 +149,8 @@ class TestSubmitVertexPipeline:
 
         spec = build_vertex_pipeline_spec(
             pipeline_name="cc-pipe",
-            gpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-gpu:3.0.0",
-            cpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-cpu:3.0.0",
+            gpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-gpu:3.1.0",
+            cpu_image_uri="us-central1-docker.pkg.dev/p/r/compcars-cpu:3.1.0",
             data_bucket="data-bkt",
             artifacts_bucket="art-bkt",
             experiment_name="clip_demo",

@@ -4,7 +4,6 @@ Analyzes the impact of number of layers (1-12) and component type
 (vision vs text).
 """
 
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +13,6 @@ from src.utils.logging import configure_logging, get_logger
 
 logger = get_logger(__name__)
 
-warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

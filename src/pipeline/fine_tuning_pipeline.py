@@ -846,9 +846,27 @@ class FineTuningPipeline:
                 checkpoint_dir = self._resolve_checkpoint_dir(experiment_dir)
                 self.create_dataset()
                 self.create_model()
-                self.extract_baseline_embeddings()
+                baseline_emb = self.extract_baseline_embeddings()
                 self.run_finetuning(checkpoint_dir=checkpoint_dir)
-                self.extract_finetuned_embeddings()
+                finetuned_emb = self.extract_finetuned_embeddings()
+
+                if metric_logger.tensorboard_dir is not None:
+                    tb_metadata: list[str] | None = None
+                    val_ds = getattr(self, "val_dataset", None)
+                    if val_ds is not None and hasattr(val_ds, "samples"):
+                        tb_metadata = [str(s[0]) for s in val_ds.samples if len(s) >= 1]
+                    metric_logger.log_embeddings(
+                        baseline_emb,
+                        metadata=tb_metadata,
+                        tag="baseline_embeddings",
+                        global_step=0,
+                    )
+                    metric_logger.log_embeddings(
+                        finetuned_emb,
+                        metadata=tb_metadata,
+                        tag="finetuned_embeddings",
+                        global_step=1,
+                    )
 
                 baseline_eval = self.results["baseline"]["evaluation"]
                 finetuned_eval = self.results["finetuned"]["evaluation"]

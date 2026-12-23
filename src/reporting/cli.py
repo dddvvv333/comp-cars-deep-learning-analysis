@@ -82,9 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         return 0
 
-    index = EmbeddingIndex.from_experiment_dir(
-        args.experiment_dir, phase=args.phase
-    )
+    index = EmbeddingIndex.from_experiment_dir(args.experiment_dir, phase=args.phase)
     matches = index.query_sample(args.sample_index, top_k=args.top_k)
     for rank, match in enumerate(matches, start=1):
         logger.info(

@@ -955,9 +955,7 @@ class MultiViewCLIPModel(nn.Module):
                 if scheduler is not None and hasattr(scheduler, "state_dict")
                 else None
             ),
-            "scaler_state_dict": (
-                scaler.state_dict() if scaler is not None else None
-            ),
+            "scaler_state_dict": (scaler.state_dict() if scaler is not None else None),
             "best_val_metric": best_val_metric,
             "best_epoch": best_epoch,
             "patience_counter": patience_counter,

@@ -3,6 +3,16 @@
 All notable changes to this project are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [3.1.0] - 2026-12-23
+
+### Added
+- TensorBoard Embedding Projector export (`MetricLogger.log_embeddings`) wired into Stage 1 baseline/fine-tuned embedding extraction when `AIP_TENSORBOARD_LOG_DIR` / `tensorboard_dir` is set.
+- Local-scratch dataset staging helper (`stage_dataset_to_local` in `src/utils/gcs.py`), Stage 1 CLI flag `--stage-local-dir` (`COMPCARS_STAGE_LOCAL_DIR`), and `docker/entrypoint.sh` `STAGE_LOCAL_DIR` support.
+- Pydantic-style `model_validate()` and JSON Schema Draft 2020-12 `to_json_schema()` exports on `TrainingConfig` and `ClusteringConfig`.
+- Optional FAISS `IndexFlatIP` retrieval backend (`backend="auto"|"numpy"|"faiss"`) in `EmbeddingIndex`.
+- Upgraded `app/explorer.py` with interactive 2-D/3-D Plotly cluster plots (Matplotlib fallback), car image thumbnail grids, configurable data root, and retrieval backend selection.
+- Shared `src/reporting/extraction.py` and `src/reporting/plotting.py` primitives powering `scripts/common.py` and refactored architecture scaling / vision extraction scripts; removed module-level `warnings.filterwarnings("ignore")` across legacy scripts.
+
 ## [3.0.0] - 2026-12-23
 
 ### Added

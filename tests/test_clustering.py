@@ -164,8 +164,8 @@ class TestDimensionalityReducer:
     @pytest.mark.unit
     def test_reduce_compare_and_best(self) -> None:
         """Exercise reduction with explicit params and Optuna optimization."""
-        embeddings = np.random.default_rng(0).standard_normal((30, 8)).astype(
-            np.float32
+        embeddings = (
+            np.random.default_rng(0).standard_normal((30, 8)).astype(np.float32)
         )
         labels = np.repeat(np.arange(3), 10).astype(np.int32)
         reducer = DimensionalityReducer(

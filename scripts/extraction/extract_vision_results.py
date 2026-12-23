@@ -4,8 +4,6 @@ Processes fine-tuning and embeddings directories, generating consolidated CSVs
 with detailed per-experiment information.
 """
 
-import hashlib
-import warnings
 from pathlib import Path
 
 import numpy as np
@@ -17,9 +15,8 @@ from scripts.common import (
     extract_class_overlap_info,
     load_json_safe,
 )
+from src.reporting.extraction import create_config_key as _create_config_key
 from src.utils.logging import configure_logging, get_logger
-
-warnings.filterwarnings("ignore")
 
 logger = get_logger(__name__)
 
@@ -70,17 +67,7 @@ def create_config_key(config: dict) -> str:
         "use_amp",
     ]
 
-    key_values = []
-
-    for param in keys:
-        value = config.get(param)
-        if value is not None:
-            if isinstance(value, list):
-                value = "_".join(map(str, value))
-            key_values.append(f"{param}:{value}")
-
-    config_str = "|".join(sorted(key_values))
-    return hashlib.md5(config_str.encode()).hexdigest()
+    return _create_config_key(config, key_params=keys)
 
 
 def extract_finetuning_data(

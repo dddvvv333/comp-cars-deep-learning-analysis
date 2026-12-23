@@ -108,7 +108,7 @@ class TestIOAndJSONUtils:
         assert isinstance(gen, torch.Generator)
 
         meta = collect_run_metadata()
-        assert meta["package_version"] == "3.0.0"
+        assert meta["package_version"] == "3.1.0"
         assert "python_version" in meta
         assert "platform" in meta
 
@@ -135,3 +135,59 @@ class TestIOAndJSONUtils:
         assert not hasattr(utils_pkg, "DimensionalityReducer")
         assert not hasattr(utils_pkg, "ClusterVisualizer")
         assert not hasattr(utils_pkg, "archive_directory_to_zip")
+
+    @pytest.mark.unit
+    def test_metric_logger_log_embeddings_with_fake_tb_writer(
+        self, tmp_path: Path
+    ) -> None:
+        """Logs 2-D embeddings to TensorBoard projector when writer is available."""
+        import numpy as np
+
+        from src.utils.logging import MetricLogger
+
+        recorded: list[dict[str, object]] = []
+
+        class _FakeWriter:
+            def add_embedding(
+                self,
+                mat: object,
+                metadata: object = None,
+                tag: str = "",
+                global_step: int = 0,
+            ) -> None:
+                recorded.append(
+                    {
+                        "shape": getattr(mat, "shape", None),
+                        "metadata": metadata,
+                        "tag": tag,
+                        "global_step": global_step,
+                    }
+                )
+
+            def flush(self) -> None:
+                pass
+
+            def close(self) -> None:
+                pass
+
+        ml = MetricLogger(tmp_path / "metrics.jsonl", tensorboard_dir=tmp_path / "tb")
+        ml._tb_writer = _FakeWriter()
+        assert ml.log_embeddings(
+            np.ones((3, 4), dtype=np.float32),
+            metadata=["a", "b", "c"],
+            tag="finetuned_embeddings",
+            global_step=1,
+        )
+        assert recorded == [
+            {
+                "shape": (3, 4),
+                "metadata": ["a", "b", "c"],
+                "tag": "finetuned_embeddings",
+                "global_step": 1,
+            }
+        ]
+        assert ml.log_embeddings(np.zeros((0, 4)), tag="empty") is False
+        ml.close()
+
+        ml_disabled = MetricLogger(tmp_path / "metrics2.jsonl")
+        assert ml_disabled.log_embeddings(np.ones((2, 2))) is False

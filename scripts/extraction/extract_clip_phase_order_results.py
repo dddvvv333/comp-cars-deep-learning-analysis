@@ -6,7 +6,6 @@ embeddings data and generates consolidated CSV files.
 """
 
 import hashlib
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -19,8 +18,6 @@ from scripts.common import (
     load_json_safe,
 )
 from src.utils.logging import configure_logging, get_logger
-
-warnings.filterwarnings("ignore")
 
 logger = get_logger(__name__)
 

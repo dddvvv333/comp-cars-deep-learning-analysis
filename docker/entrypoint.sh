@@ -19,6 +19,12 @@ if [[ -n "${GCS_DATA_URI:-}" ]]; then
     fi
 fi
 
+# Optionally stage dataset from FUSE/network storage into fast local scratch disk.
+if [[ -n "${STAGE_LOCAL_DIR:-}" && -d "${LOCAL_DATA_DIR}" ]]; then
+    python -c "from src.utils.gcs import stage_dataset_to_local; stage_dataset_to_local('${LOCAL_DATA_DIR}', '${STAGE_LOCAL_DIR}')"
+    export COMPCARS_DATA_ROOT="${STAGE_LOCAL_DIR}"
+fi
+
 # Upload outputs (including run.log, events.jsonl, metrics.jsonl) on exit when configured.
 upload_outputs() {
     local exit_code=$?

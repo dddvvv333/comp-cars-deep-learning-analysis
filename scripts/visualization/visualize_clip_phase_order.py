@@ -5,7 +5,6 @@ Based on visualize_clip_layers.py.
 """
 
 import json
-import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -18,7 +17,6 @@ from src.utils.logging import configure_logging, get_logger
 configure_logging()
 logger = get_logger(__name__)
 
-warnings.filterwarnings("ignore")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 

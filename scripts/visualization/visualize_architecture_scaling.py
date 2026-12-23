@@ -6,7 +6,6 @@ Compares base vs scaled architectures:
 - CLIP-ViT-B/32
 """
 
-import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -14,32 +13,19 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 
+from src.reporting.plotting import (
+    annotate_bars,
+    apply_publication_style,
+    normalize_recall_pct,
+)
 from src.utils.logging import configure_logging, get_logger
 
 configure_logging()
 logger = get_logger(__name__)
 
-warnings.filterwarnings("ignore")
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-plt.style.use("seaborn-v0_8-whitegrid")
-plt.rcParams.update(
-    {
-        "figure.figsize": (12, 8),
-        "font.size": 10,
-        "font.family": "serif",
-        "axes.titlesize": 12,
-        "axes.labelsize": 11,
-        "axes.titleweight": "bold",
-        "axes.labelweight": "bold",
-        "xtick.labelsize": 10,
-        "ytick.labelsize": 10,
-        "legend.fontsize": 9,
-        "figure.titlesize": 14,
-        "figure.titleweight": "bold",
-    }
-)
+apply_publication_style()
 
 COLOR_RESNET50 = "#08519c"
 COLOR_RESNET101 = "#3182bd"
@@ -71,15 +57,9 @@ df = pd.read_csv(
 )
 logger.info(f"Loaded data: {len(df)} configurations\n")
 
-df["recall@1_pct"] = df["best_val_recall@1"].apply(
-    lambda x: x if x > 1 else x * 100 if pd.notna(x) else np.nan
-)
-df["recall@3_pct"] = df["best_val_recall@3"].apply(
-    lambda x: x if x > 1 else x * 100 if pd.notna(x) else np.nan
-)
-df["recall@5_pct"] = df["best_val_recall@5"].apply(
-    lambda x: x if x > 1 else x * 100 if pd.notna(x) else np.nan
-)
+df["recall@1_pct"] = normalize_recall_pct(df["best_val_recall@1"])
+df["recall@3_pct"] = normalize_recall_pct(df["best_val_recall@3"])
+df["recall@5_pct"] = normalize_recall_pct(df["best_val_recall@5"])
 
 logger.info("[1/6] General architecture comparison...")
 
@@ -99,18 +79,7 @@ ax.set_title("Recall@1 by Architecture")
 ax.set_ylabel("Recall@1 (%)")
 ax.set_xticklabels(df["architecture"], rotation=45, ha="right")
 ax.grid(axis="y", alpha=0.3)
-for bar in bars:
-    height = bar.get_height()
-    if pd.notna(height):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            height,
-            f"{height:.1f}%",
-            ha="center",
-            va="bottom",
-            fontweight="bold",
-            fontsize=9,
-        )
+annotate_bars(ax, bars, fmt="{:.1f}%")
 
 ax = axes[0, 1]
 bars = ax.bar(
@@ -124,18 +93,7 @@ ax.set_title("ARI by Architecture")
 ax.set_ylabel("ARI")
 ax.set_xticklabels(df["architecture"], rotation=45, ha="right")
 ax.grid(axis="y", alpha=0.3)
-for bar in bars:
-    height = bar.get_height()
-    if pd.notna(height):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            height,
-            f"{height:.3f}",
-            ha="center",
-            va="bottom",
-            fontweight="bold",
-            fontsize=9,
-        )
+annotate_bars(ax, bars, fmt="{:.3f}")
 
 ax = axes[1, 0]
 bars = ax.bar(
@@ -149,18 +107,7 @@ ax.set_title("% Pure Clusters by Architecture")
 ax.set_ylabel("% Pure Clusters")
 ax.set_xticklabels(df["architecture"], rotation=45, ha="right")
 ax.grid(axis="y", alpha=0.3)
-for bar in bars:
-    height = bar.get_height()
-    if pd.notna(height):
-        ax.text(
-            bar.get_x() + bar.get_width() / 2.0,
-            height,
-            f"{height:.1f}%",
-            ha="center",
-            va="bottom",
-            fontweight="bold",
-            fontsize=9,
-        )
+annotate_bars(ax, bars, fmt="{:.1f}%")
 
 ax = axes[1, 1]
 bars = ax.bar(

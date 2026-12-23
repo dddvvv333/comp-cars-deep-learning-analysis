@@ -110,7 +110,15 @@ class TestGcsRsyncAndSync:
         cmd = build_gcs_rsync_command(
             "/tmp/in", "gs://bucket/out", delete_unmatched=True
         )
-        assert cmd == ["gsutil", "-m", "rsync", "-r", "-d", "/tmp/in", "gs://bucket/out"]
+        assert cmd == [
+            "gsutil",
+            "-m",
+            "rsync",
+            "-r",
+            "-d",
+            "/tmp/in",
+            "gs://bucket/out",
+        ]
 
     def test_build_command_missing_clis_raises(
         self, monkeypatch: pytest.MonkeyPatch
@@ -282,3 +290,37 @@ class TestGcsRsyncAndSync:
         res_up = sync_to_gcs(up_dir, "gs://bkt/data", delete_unmatched=True)
         assert res_up[0] == "python:google-cloud-storage"
         assert store == {"data/new.txt": b"world"}
+
+    def test_stage_dataset_to_local(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Stages local dirs, no-ops same dir, errors on missing, delegates gs://."""
+        from src.utils.gcs import stage_dataset_to_local
+
+        src = tmp_path / "src_data"
+        src.mkdir()
+        (src / "img.jpg").write_bytes(b"img")
+        scratch = tmp_path / "scratch"
+
+        staged = stage_dataset_to_local(src, scratch)
+        assert staged == scratch
+        assert (scratch / "img.jpg").read_bytes() == b"img"
+
+        # Same-directory no-op
+        assert stage_dataset_to_local(scratch, scratch) == scratch
+
+        # Missing local source
+        with pytest.raises(FileNotFoundError):
+            stage_dataset_to_local(tmp_path / "does_not_exist", scratch)
+
+        # GCS URI delegation
+        called: list[tuple[str, Path]] = []
+
+        def _fake_sync(uri: str, dest: Path) -> list[str]:
+            called.append((uri, Path(dest)))
+            return ["fake"]
+
+        monkeypatch.setattr("src.utils.gcs.sync_from_gcs", _fake_sync)
+        gcs_scratch = tmp_path / "gcs_scratch"
+        assert stage_dataset_to_local("gs://bkt/ds", gcs_scratch) == gcs_scratch
+        assert called == [("gs://bkt/ds", gcs_scratch)]

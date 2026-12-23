@@ -12,7 +12,7 @@ Example:
         --stage stage1 \
         --project my-gcp-project \
         --region us-central1 \
-        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:3.0.0 \
+        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:3.1.0 \
         --data-bucket compcars-dev-my-gcp-project-data \
         --artifacts-bucket compcars-dev-my-gcp-project-artifacts \
         --experiment-name resnet50_classification \
@@ -122,9 +122,7 @@ def build_custom_job_spec(
     if stage == "stage1":
         resolved_machine = machine_type or DEFAULT_STAGE1_MACHINE
         resolved_accel = (
-            DEFAULT_STAGE1_ACCELERATOR
-            if accelerator_type is None
-            else accelerator_type
+            DEFAULT_STAGE1_ACCELERATOR if accelerator_type is None else accelerator_type
         )
         resolved_count = (
             DEFAULT_STAGE1_ACCELERATOR_COUNT

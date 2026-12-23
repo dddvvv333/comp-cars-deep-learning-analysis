@@ -764,9 +764,7 @@ class TestBugfixRegressions:
         assert ds._resolve_image_path(old_abs) == img_file
 
     @pytest.mark.unit
-    def test_dataframe_maker_relative_paths(
-        self, synthetic_compcars_dir: Path
-    ) -> None:
+    def test_dataframe_maker_relative_paths(self, synthetic_compcars_dir: Path) -> None:
         """``DataFrameMaker.build_dataset(relative_paths=True)`` stores rel paths."""
         from src.data.dataframe_maker import DataFrameMaker
 

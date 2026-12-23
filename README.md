@@ -207,14 +207,14 @@ terraform init && terraform plan -out=tfplan && terraform apply tfplan
 
 # Build & push images to Artifact Registry
 cd ../..
-GCP_PROJECT_ID=your-project ./scripts/cloud/build_and_push.sh --target all --tag 3.0.0
+GCP_PROJECT_ID=your-project ./scripts/cloud/build_and_push.sh --target all --tag 3.1.0
 
 # Dry-run a Vertex AI CustomJob spec
 python scripts/cloud/submit_vertex_job.py \
   --stage stage1 \
   --project your-project \
   --region us-central1 \
-  --image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:3.0.0 \
+  --image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:3.1.0 \
   --data-bucket compcars-dev-your-project-data \
   --artifacts-bucket compcars-dev-your-project-artifacts \
   --spot --dry-run
@@ -223,20 +223,20 @@ python scripts/cloud/submit_vertex_job.py \
 compcars-pipeline \
   --project your-project \
   --region us-central1 \
-  --gpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:3.0.0 \
-  --cpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-cpu:3.0.0 \
+  --gpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:3.1.0 \
+  --cpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-cpu:3.1.0 \
   --data-bucket compcars-dev-your-project-data \
   --artifacts-bucket compcars-dev-your-project-artifacts \
   --dry-run
 ```
 
-**CLI Entry Points & Interactive Explorer (`v3.0.0`):**
+**CLI Entry Points & Interactive Explorer (`v3.1.0`):**
 
-- `compcars-train` — Stage 1 (GPU) fine-tuning and `.npy` embedding export (supports `--override KEY=VALUE`, `--data-root`, `--resume`).
+- `compcars-train` — Stage 1 (GPU) fine-tuning and `.npy` embedding export (supports `--override KEY=VALUE`, `--data-root`, `--stage-local-dir`, `--resume`).
 - `compcars-cluster` — Stage 2 (CPU) dimensionality reduction, clustering, and visualization (supports `--override KEY=VALUE`).
-- `compcars-report summarize` / `compcars-report query` — aggregate `results.json` into `summary.csv` + `report.md`, or query top-K similar vehicles.
+- `compcars-report summarize` / `compcars-report query` — aggregate `results.json` into `summary.csv` + `report.md`, or query top-K similar vehicles (optional FAISS backend).
 - `compcars-vertex` / `compcars-pipeline` / `compcars-gcs` — Vertex AI job/pipeline specs and GCS sync CLI.
-- `streamlit run app/explorer.py` — interactive leaderboard, cluster scatter plot, and similarity retrieval explorer.
+- `streamlit run app/explorer.py` — interactive leaderboard, 2-D/3-D Plotly cluster explorer, and similarity retrieval with image thumbnails.
 
 **Running tests:**
 

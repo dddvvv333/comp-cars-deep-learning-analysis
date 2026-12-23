@@ -33,5 +33,5 @@ __all__ = [
     "create_vision_model",
 ]
 
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 __author__ = "Diego Vega"

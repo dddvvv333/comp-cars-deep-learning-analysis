@@ -31,9 +31,7 @@ def _build_synthetic_compcars_tree(root: Path) -> Path:
         "2 220 3.0 2 4 1\n",
         encoding="utf-8",
     )
-    make_names = np.array(
-        [[np.array(["Toyota"])], [np.array(["Honda"])]], dtype=object
-    )
+    make_names = np.array([[np.array(["Toyota"])], [np.array(["Honda"])]], dtype=object)
     model_names = np.array(
         [[np.array(["Corolla"])], [np.array(["Civic"])]], dtype=object
     )
@@ -49,11 +47,19 @@ def _build_synthetic_compcars_tree(root: Path) -> Path:
     rng = np.random.default_rng(333)
     for model_idx, base_color in ((1, (200, 40, 40)), (2, (40, 80, 200))):
         for img_idx in range(1, 16):
-            img_path = images_dir / str(model_idx) / str(model_idx) / "2022" / (
-                f"{img_idx:03d}.jpg"
+            img_path = (
+                images_dir
+                / str(model_idx)
+                / str(model_idx)
+                / "2022"
+                / (f"{img_idx:03d}.jpg")
             )
-            lbl_path = labels_dir / str(model_idx) / str(model_idx) / "2022" / (
-                f"{img_idx:03d}.txt"
+            lbl_path = (
+                labels_dir
+                / str(model_idx)
+                / str(model_idx)
+                / "2022"
+                / (f"{img_idx:03d}.txt")
             )
             img_path.parent.mkdir(parents=True, exist_ok=True)
             lbl_path.parent.mkdir(parents=True, exist_ok=True)
@@ -153,7 +159,7 @@ def test_end_to_end_stage1_to_stage2_cli(
         assert (stage1_dir / expected).exists(), f"Missing Stage 1 artifact: {expected}"
 
     stage1_results = json.loads((stage1_dir / "results.json").read_text("utf-8"))
-    assert stage1_results["provenance"]["package_version"] == "3.0.0"
+    assert stage1_results["provenance"]["package_version"] == "3.1.0"
 
     cluster_cfg_path = tmp_path / "clustering.yaml"
     cluster_cfg_path.write_text(
@@ -206,7 +212,7 @@ def test_end_to_end_stage1_to_stage2_cli(
         assert (stage2_dir / expected).exists(), f"Missing Stage 2 artifact: {expected}"
 
     stage2_results = json.loads((stage2_dir / "results.json").read_text("utf-8"))
-    assert stage2_results["provenance"]["package_version"] == "3.0.0"
+    assert stage2_results["provenance"]["package_version"] == "3.1.0"
     assert isinstance(
         stage2_results["baseline_analysis"]["reduction"]["scores"]["pca"], float
     )

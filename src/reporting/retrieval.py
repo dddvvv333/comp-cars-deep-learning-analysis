@@ -6,7 +6,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 
@@ -44,6 +44,7 @@ class EmbeddingIndex:
         labels: np.ndarray | None = None,
         class_names: Sequence[str] | None = None,
         samples: Sequence[Any] | None = None,
+        backend: Literal["auto", "numpy", "faiss"] = "auto",
     ) -> None:
         """Initialize the normalized embedding index.
 
@@ -52,19 +53,40 @@ class EmbeddingIndex:
             labels: Optional integer label array of shape ``(N,)``.
             class_names: Optional ordered list mapping label IDs to names.
             samples: Optional serialized ``split_metadata.json`` samples list.
+            backend: Search backend (``"auto"``, ``"numpy"``, or ``"faiss"``).
 
         Raises:
-            ValueError: If ``embeddings`` is not 2-D or empty.
+            ValueError: If ``embeddings`` is not 2-D or empty, or ``backend``
+                is invalid.
+            ImportError: If ``backend="faiss"`` and ``faiss`` is not installed.
         """
         arr = np.asarray(embeddings, dtype=np.float32)
         if arr.ndim != 2 or arr.shape[0] == 0:
             raise ValueError(
                 f"Expected non-empty 2-D embeddings array, got shape {arr.shape}"
             )
+        if backend not in ("auto", "numpy", "faiss"):
+            raise ValueError(
+                f"Unsupported backend '{backend}'. "
+                "Expected 'auto', 'numpy', or 'faiss'."
+            )
         self.embeddings = _l2_normalize(arr)
         self.labels = np.asarray(labels, dtype=np.int64) if labels is not None else None
         self.class_names = list(class_names) if class_names is not None else None
         self.samples = list(samples) if samples is not None else None
+        self._faiss_index: Any = None
+        self.backend: str = "numpy"
+        if backend in ("auto", "faiss"):
+            try:
+                import faiss  # type: ignore[import-not-found]
+
+                idx = faiss.IndexFlatIP(int(self.embeddings.shape[1]))
+                idx.add(np.ascontiguousarray(self.embeddings, dtype=np.float32))
+                self._faiss_index = idx
+                self.backend = "faiss"
+            except ImportError as exc:
+                if backend == "faiss":
+                    raise ImportError("faiss is required when backend='faiss'") from exc
 
     @classmethod
     def from_experiment_dir(
@@ -72,6 +94,7 @@ class EmbeddingIndex:
         experiment_dir: str | Path,
         *,
         phase: str = "finetuned",
+        backend: Literal["auto", "numpy", "faiss"] = "auto",
     ) -> EmbeddingIndex:
         """Load an ``EmbeddingIndex`` from a Stage 1 or Stage 2 directory.
 
@@ -80,6 +103,7 @@ class EmbeddingIndex:
                 legacy ``.pt``) and optional ``labels.npy`` /
                 ``split_metadata.json``.
             phase: Either ``"finetuned"`` or ``"baseline"``.
+            backend: Search backend (``"auto"``, ``"numpy"``, or ``"faiss"``).
 
         Returns:
             Populated :class:`EmbeddingIndex`.
@@ -118,6 +142,7 @@ class EmbeddingIndex:
             labels=labels,
             class_names=class_names,
             samples=samples,
+            backend=backend,
         )
 
     def _describe_index(self, idx: int) -> tuple[str, list[str]]:
@@ -162,17 +187,45 @@ class EmbeddingIndex:
                 f"dimension {self.embeddings.shape[1]}."
             )
         norm_query = _l2_normalize(query)[0]
+        k = min(top_k, self.embeddings.shape[0])
+        if exclude_index is not None and self.embeddings.shape[0] > 1:
+            k = min(k, self.embeddings.shape[0] - 1)
+
+        if self._faiss_index is not None:
+            search_k = min(
+                self.embeddings.shape[0],
+                top_k + (1 if exclude_index is not None else 0),
+            )
+            scores_arr, indices_arr = self._faiss_index.search(
+                np.ascontiguousarray(norm_query.reshape(1, -1), dtype=np.float32),
+                search_k,
+            )
+            matches: list[RetrievalMatch] = []
+            for raw_score, raw_idx in zip(scores_arr[0], indices_arr[0], strict=False):
+                idx = int(raw_idx)
+                if idx < 0 or (exclude_index is not None and idx == exclude_index):
+                    continue
+                class_name, image_paths = self._describe_index(idx)
+                matches.append(
+                    RetrievalMatch(
+                        index=idx,
+                        class_name=class_name,
+                        score=float(raw_score),
+                        image_paths=image_paths,
+                    )
+                )
+                if len(matches) >= k:
+                    break
+            return matches
+
         scores = self.embeddings @ norm_query
         if exclude_index is not None and 0 <= exclude_index < len(scores):
             scores = scores.copy()
             scores[exclude_index] = -np.inf
 
-        k = min(top_k, len(scores))
-        if exclude_index is not None and len(scores) > 1:
-            k = min(k, len(scores) - 1)
         top_indices = np.argsort(scores)[::-1][:k]
 
-        matches: list[RetrievalMatch] = []
+        matches = []
         for raw_idx in top_indices:
             idx = int(raw_idx)
             class_name, image_paths = self._describe_index(idx)

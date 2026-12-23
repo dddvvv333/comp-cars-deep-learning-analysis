@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, fields
-from typing import Any
+from dataclasses import MISSING, dataclass, field, fields
+from typing import Any, Self, get_args, get_origin, get_type_hints
 
 import yaml
 
@@ -77,6 +77,70 @@ _VALID_REDUCER_METHODS: frozenset[str] = frozenset({"pca", "umap", "tsne"})
 _VALID_CLUSTERING_METHODS: frozenset[str] = frozenset(
     {"dbscan", "hdbscan", "optics", "agglomerative"}
 )
+
+
+def _annotation_to_json_type(annotation: Any) -> dict[str, Any]:
+    """Convert a Python type annotation into a JSON Schema fragment."""
+    origin = get_origin(annotation)
+    if origin is None:
+        mapping: dict[Any, str] = {
+            bool: "boolean",
+            int: "integer",
+            float: "number",
+            str: "string",
+            list: "array",
+            dict: "object",
+        }
+        if annotation in mapping:
+            return {"type": mapping[annotation]}
+        return {}
+    if origin is list:
+        args = get_args(annotation)
+        item_schema = _annotation_to_json_type(args[0]) if args else {}
+        if item_schema:
+            return {"type": "array", "items": item_schema}
+        return {"type": "array"}
+    if origin is dict:
+        return {"type": "object"}
+    # Union / PEP 604 (X | Y)
+    args = get_args(annotation)
+    if args:
+        branches = [
+            _annotation_to_json_type(arg) for arg in args if arg is not type(None)
+        ]
+        types = [b["type"] for b in branches if "type" in b]
+        has_none = any(arg is type(None) for arg in args)
+        if has_none:
+            types.append("null")
+        unique_types = list(dict.fromkeys(types))
+        if len(unique_types) == 1:
+            return {"type": unique_types[0]}
+        if unique_types:
+            return {"type": unique_types}
+    return {}
+
+
+def _dataclass_to_json_schema(cls: type[Any]) -> dict[str, Any]:
+    """Generate a JSON Schema Draft 2020-12 dictionary for a config dataclass."""
+    hints = get_type_hints(cls)
+    defaults = cls()
+    properties: dict[str, Any] = {}
+    for f in fields(cls):
+        if f.name == "extra":
+            continue
+        prop = _annotation_to_json_type(hints.get(f.name, Any))
+        if f.default is not MISSING or f.default_factory is not MISSING:
+            prop["default"] = getattr(defaults, f.name)
+        properties[f.name] = prop
+
+    return {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": cls.__name__,
+        "type": "object",
+        "properties": properties,
+        "required": [],
+        "additionalProperties": True,
+    }
 
 
 def apply_config_overrides(
@@ -192,12 +256,30 @@ class TrainingConfig:
             )
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> TrainingConfig:
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
         """Construct and validate a ``TrainingConfig`` from a mapping."""
         known = {f.name for f in fields(cls) if f.name != "extra"}
         kwargs = {k: v for k, v in data.items() if k in known}
         extra = {k: v for k, v in data.items() if k not in known}
         return cls(**kwargs, extra=extra)
+
+    @classmethod
+    def model_validate(cls, data: Mapping[str, Any]) -> Self:
+        """Alias for :meth:`from_dict` matching Pydantic v2 ergonomics."""
+        return cls.from_dict(data)
+
+    @classmethod
+    def to_json_schema(cls) -> dict[str, Any]:
+        """Return a JSON Schema Draft 2020-12 representation of this config."""
+        schema = _dataclass_to_json_schema(cls)
+        props = schema["properties"]
+        props["class_granularity"]["enum"] = sorted(CLASS_GRANULARITY_OPTIONS)
+        props["min_images"]["minimum"] = 2
+        props["batch_size"]["minimum"] = 1
+        props["finetune_epochs"]["minimum"] = 1
+        props["objective"]["enum"] = sorted(_VALID_OBJECTIVES)
+        props["amp_dtype"]["enum"] = sorted(_VALID_AMP_DTYPES)
+        return schema
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this config back to a plain dictionary."""
@@ -263,12 +345,35 @@ class ClusteringConfig:
             raise ConfigError("optuna_n_jobs must be >= 1.")
 
     @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> ClusteringConfig:
+    def from_dict(cls, data: Mapping[str, Any]) -> Self:
         """Construct and validate a ``ClusteringConfig`` from a mapping."""
         known = {f.name for f in fields(cls) if f.name != "extra"}
         kwargs = {k: v for k, v in data.items() if k in known}
         extra = {k: v for k, v in data.items() if k not in known}
         return cls(**kwargs, extra=extra)
+
+    @classmethod
+    def model_validate(cls, data: Mapping[str, Any]) -> Self:
+        """Alias for :meth:`from_dict` matching Pydantic v2 ergonomics."""
+        return cls.from_dict(data)
+
+    @classmethod
+    def to_json_schema(cls) -> dict[str, Any]:
+        """Return a JSON Schema Draft 2020-12 representation of this config."""
+        schema = _dataclass_to_json_schema(cls)
+        props = schema["properties"]
+        props["reducer_trials"]["minimum"] = 1
+        props["clustering_trials"]["minimum"] = 1
+        props["optuna_n_jobs"]["minimum"] = 1
+        props["reducer_methods"]["items"] = {
+            "type": "string",
+            "enum": sorted(_VALID_REDUCER_METHODS),
+        }
+        props["clustering_methods"]["items"] = {
+            "type": "string",
+            "enum": sorted(_VALID_CLUSTERING_METHODS),
+        }
+        return schema
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize this config back to a plain dictionary."""

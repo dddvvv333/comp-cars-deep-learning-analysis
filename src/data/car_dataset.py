@@ -396,9 +396,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             & (df_filtered["viewpoint"].isin(self.views))
         ].drop("class_key", axis=1)
 
-        logger.info(
-            f"DataFrame filtered: {initial_size} -> {len(filtered_df)} records"
-        )
+        logger.info(f"DataFrame filtered: {initial_size} -> {len(filtered_df)} records")
         return filtered_df
 
     def _build_lookup_indices(self) -> None:

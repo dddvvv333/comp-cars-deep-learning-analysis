@@ -173,9 +173,7 @@ class TestFineTuningPipeline:
             "use_amp": False,
             "device": "cpu",
         }
-        pipeline = create_finetuning_pipeline(
-            config, synthetic_dataset_df, "cls_exp"
-        )
+        pipeline = create_finetuning_pipeline(config, synthetic_dataset_df, "cls_exp")
         pipeline.create_dataset()
         pipeline.create_model()
         pipeline.extract_baseline_embeddings()
@@ -225,9 +223,7 @@ class TestFineTuningPipeline:
                 },
             },
         }
-        pipeline = create_finetuning_pipeline(
-            config, synthetic_dataset_df, "clip_exp"
-        )
+        pipeline = create_finetuning_pipeline(config, synthetic_dataset_df, "clip_exp")
         assert pipeline.model_type == "clip"
         assert pipeline.dataset_model_type == "multimodal"
         out_dir = tmp_path / "clip_stage1"
@@ -734,7 +730,7 @@ class TestPipelineCLIs:
         out_dir = tmp_path / "out"
         pipe = EmbeddingsPipeline({"seed": 333}, experiment_name="prov_test")
         res = pipe.run_experiment_dir(ft_dir, output_dir=out_dir, mode="finetuned")
-        assert res["provenance"]["package_version"] == "3.0.0"
+        assert res["provenance"]["package_version"] == "3.1.0"
 
         metrics_lines = [
             json.loads(line)
@@ -746,3 +742,11 @@ class TestPipelineCLIs:
         assert len(summaries) == 1
         assert summaries[0]["summary"]["best_reduction"] == "pca"
         assert summaries[0]["summary"]["best_clustering"] == "agglomerative"
+
+    @pytest.mark.unit
+    def test_stage1_cli_stage_local_dir_flag(self) -> None:
+        """Parses --stage-local-dir in Stage 1 CLI."""
+        from scripts.pipeline.finetuning import build_parser
+
+        args = build_parser().parse_args(["--stage-local-dir", "/tmp/scratch"])
+        assert args.stage_local_dir == "/tmp/scratch"

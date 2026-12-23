@@ -4,9 +4,7 @@ Compares multiple architectures (ResNet50, ResNet101, ViT-B/32, ViT-B/16,
 and CLIP variants) using consolidated finetuning and embeddings outputs.
 """
 
-import hashlib
 import json
-import warnings
 from datetime import datetime
 from pathlib import Path
 
@@ -15,9 +13,8 @@ import pandas as pd
 
 from scripts.common import analyze_cluster_quality as _analyze_cluster_quality
 from scripts.common import extract_class_overlap_info as _extract_class_overlap_info
+from src.reporting.extraction import create_config_key
 from src.utils.logging import configure_logging, get_logger
-
-warnings.filterwarnings("ignore")
 
 logger = get_logger(__name__)
 
@@ -72,29 +69,6 @@ CONFIGURATIONS = [
         "type": "clip_vitb16",
     },
 ]
-
-
-def create_config_key(config_dict):
-    """Create a unique key based on experiment configuration.
-
-    Args:
-        config_dict: Experiment configuration dictionary.
-
-    Returns:
-        Unique MD5 hash key.
-    """
-    key_params = ["views", "model_name", "objective", "finetune_criterion"]
-    key_values = []
-
-    for param in key_params:
-        value = config_dict.get(param)
-        if value is not None:
-            if isinstance(value, list):
-                value = "_".join(map(str, value))
-            key_values.append(f"{param}:{value}")
-
-    config_str = "|".join(sorted(key_values))
-    return hashlib.md5(config_str.encode()).hexdigest()
 
 
 def extract_finetuning_data(config):
