@@ -90,7 +90,7 @@ __all__ = [
     "utils",
 ]
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 __author__ = "Diego Vega"
 __email__ = "diegovega2000@live.com"
 __description__ = "Vehicle analysis with deep learning using the CompCars dataset"

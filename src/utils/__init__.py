@@ -1,10 +1,19 @@
 """Utility package for the CompCars project.
 
-Exports pure I/O, array conversion, JSON serialization, and logging helpers.
+Exports pure I/O, array conversion, JSON serialization, logging, and GCS
+runtime helpers.
 """
 
 from __future__ import annotations
 
+from .gcs import (
+    gcs_uri_to_fuse_path,
+    is_gcs_uri,
+    parse_gcs_uri,
+    resolve_vertex_ai_env,
+    sync_from_gcs,
+    sync_to_gcs,
+)
 from .io_utils import load_embedding_array, to_numpy
 from .json_utils import (
     NumpyJSONEncoder,
@@ -40,17 +49,23 @@ __all__ = [
     "configure_logging_from_args",
     "convert_numpy_keys",
     "experiment_log_files",
+    "gcs_uri_to_fuse_path",
     "get_log_context",
     "get_logger",
+    "is_gcs_uri",
     "load_embedding_array",
     "log_context",
     "log_metrics",
+    "parse_gcs_uri",
     "parse_log_level",
     "reset_log_context",
+    "resolve_vertex_ai_env",
     "safe_json_dump",
     "safe_json_dumps",
+    "sync_from_gcs",
+    "sync_to_gcs",
     "to_numpy",
 ]
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 __author__ = "Diego Vega"

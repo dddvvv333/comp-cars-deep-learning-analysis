@@ -1,0 +1,83 @@
+services:
+  stage1-gpu:
+    build:
+      context: .
+      target: gpu
+    image: compcars-gpu:${IMAGE_TAG:-2.2.0}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-console}
+      GCS_DATA_URI: ${GCS_DATA_URI:-}
+      GCS_OUTPUT_URI: ${GCS_OUTPUT_URI:-}
+      LOCAL_DATA_DIR: /workspace/data
+      LOCAL_OUTPUT_DIR: /workspace/experiments
+    volumes:
+      - ./data:/workspace/data:ro
+      - ./experiments:/workspace/experiments
+      - ./configs:/workspace/configs:ro
+    command:
+      - finetuning
+      - --config
+      - ${STAGE1_CONFIG:-/app/configs/training/resnet50_classification.yaml}
+      - --dataset
+      - /workspace/data/dataset.csv
+      - --output-dir
+      - /workspace/experiments
+      - --experiment-name
+      - ${EXPERIMENT_NAME:-resnet50_classification}
+      - --device
+      - cuda
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  stage2-cpu:
+    build:
+      context: .
+      target: cpu
+    image: compcars-cpu:${IMAGE_TAG:-2.2.0}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-console}
+      GCS_DATA_URI: ${GCS_DATA_URI:-}
+      GCS_OUTPUT_URI: ${GCS_OUTPUT_URI:-}
+      LOCAL_DATA_DIR: /workspace/data
+      LOCAL_OUTPUT_DIR: /workspace/results
+    volumes:
+      - ./data:/workspace/data:ro
+      - ./experiments:/workspace/experiments:ro
+      - ./results:/workspace/results
+      - ./configs:/workspace/configs:ro
+    command:
+      - embeddings
+      - --config
+      - ${STAGE2_CONFIG:-/app/configs/clustering.yaml}
+      - --dataset
+      - /workspace/data/dataset.csv
+      - --experiment-dir
+      - /workspace/experiments/${EXPERIMENT_NAME:-resnet50_classification}
+      - --output-dir
+      - /workspace/results
+
+  dev-test:
+    build:
+      context: .
+      target: dev
+    image: compcars-dev:${IMAGE_TAG:-2.2.0}
+    profiles: ["test"]
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_FORMAT: ${LOG_FORMAT:-console}
+    volumes:
+      - ./tests:/app/tests:ro
+    command: ["pytest", "-q"]

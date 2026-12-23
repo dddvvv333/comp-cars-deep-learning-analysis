@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Bootstrap CompCars GCE VM (${role}): Docker, Artifact Registry auth, and gcsfuse mount points.
+export DEBIAN_FRONTEND=noninteractive
+
+apt-get update -y
+apt-get install -y --no-install-recommends ca-certificates curl gnupg lsb-release apt-transport-https
+
+# Install Docker Engine if not already present.
+if ! command -v docker >/dev/null 2>&1; then
+    curl -fsSL https://get.docker.com | sh
+fi
+
+# Install gcsfuse for mounting GCS buckets under /gcs/<bucket>.
+if ! command -v gcsfuse >/dev/null 2>&1; then
+    echo "deb [signed-by=/usr/share/keyrings/cloud.google.asc] https://packages.cloud.google.com/apt gcsfuse-$(lsb_release -c -s) main" \
+        > /etc/apt/sources.list.d/gcsfuse.list
+    curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+        > /usr/share/keyrings/cloud.google.asc
+    apt-get update -y
+    apt-get install -y --no-install-recommends gcsfuse
+fi
+
+# Configure Docker credential helper for Artifact Registry.
+if command -v gcloud >/dev/null 2>&1; then
+    gcloud auth configure-docker "${artifact_registry_host}" --quiet || true
+fi
+
+# Prepare mount points matching Vertex AI /gcs/<bucket> layout.
+mkdir -p "/gcs/${data_bucket}" "/gcs/${artifacts_bucket}"
+
+mountpoint -q "/gcs/${data_bucket}" || \
+    gcsfuse --implicit-dirs -o allow_other "${data_bucket}" "/gcs/${data_bucket}" || true
+
+mountpoint -q "/gcs/${artifacts_bucket}" || \
+    gcsfuse --implicit-dirs -o allow_other "${artifacts_bucket}" "/gcs/${artifacts_bucket}" || true

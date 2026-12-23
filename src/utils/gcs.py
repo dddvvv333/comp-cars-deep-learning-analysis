@@ -1,0 +1,314 @@
+"""Google Cloud Storage and Vertex AI runtime helpers.
+
+Provides lightweight, zero-dependency utilities for parsing GCS URIs, mapping
+URIs to Vertex AI Cloud Storage FUSE mount paths (``/gcs/...``), reading
+standard Vertex AI environment variables, and syncing directories to or from
+GCS via ``gcloud storage rsync`` (with ``gsutil`` fallback).
+
+Can also be invoked as a module from container entrypoints::
+
+    python -m src.utils.gcs download gs://bucket/data /workspace/data
+    python -m src.utils.gcs upload /workspace/output gs://bucket/output
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from .logging import add_logging_arguments, configure_logging_from_args, get_logger
+
+logger = get_logger(__name__)
+
+GCS_PREFIX = "gs://"
+DEFAULT_GCS_FUSE_ROOT = Path("/gcs")
+
+VERTEX_AI_ENV_KEYS: tuple[str, ...] = (
+    "AIP_MODEL_DIR",
+    "AIP_CHECKPOINT_DIR",
+    "AIP_TENSORBOARD_LOG_DIR",
+    "AIP_TRAINING_DATA_URI",
+    "CLOUD_ML_JOB_ID",
+    "AIP_CLUSTER_SPEC",
+)
+
+
+def is_gcs_uri(path: str | Path) -> bool:
+    """Return whether ``path`` is a Google Cloud Storage URI (``gs://...``).
+
+    Args:
+        path: Local path or URI string to check.
+
+    Returns:
+        ``True`` if the string representation starts with ``gs://``.
+    """
+    return str(path).startswith(GCS_PREFIX)
+
+
+def parse_gcs_uri(uri: str) -> tuple[str, str]:
+    """Split a GCS URI into ``(bucket, object_path)``.
+
+    Args:
+        uri: GCS URI such as ``gs://my-bucket/path/to/dir``.
+
+    Returns:
+        Tuple of ``(bucket_name, object_prefix)`` where ``object_prefix`` has
+        no leading or trailing slashes (empty string for bucket root).
+
+    Raises:
+        ValueError: If ``uri`` does not start with ``gs://`` or has an empty
+            bucket name.
+    """
+    if not is_gcs_uri(uri):
+        raise ValueError(f"Expected a GCS URI starting with '{GCS_PREFIX}', got: {uri}")
+
+    remainder = uri[len(GCS_PREFIX) :]
+    bucket, _, obj_path = remainder.partition("/")
+    if not bucket:
+        raise ValueError(f"GCS URI is missing a bucket name: {uri}")
+
+    return bucket, obj_path.strip("/")
+
+
+def gcs_uri_to_fuse_path(
+    uri: str,
+    mount_root: str | Path = DEFAULT_GCS_FUSE_ROOT,
+) -> Path:
+    """Map a GCS URI to its local Cloud Storage FUSE mount path.
+
+    Vertex AI Custom Jobs mount buckets at ``/gcs/<bucket>/<prefix>``.
+
+    Args:
+        uri: GCS URI such as ``gs://my-bucket/datasets/compcars``.
+        mount_root: Base directory where GCS buckets are mounted via FUSE.
+
+    Returns:
+        Local filesystem :class:`~pathlib.Path` under ``mount_root``.
+
+    Raises:
+        ValueError: If ``uri`` is not a valid GCS URI.
+    """
+    bucket, obj_path = parse_gcs_uri(uri)
+    base = Path(mount_root) / bucket
+    return base / obj_path if obj_path else base
+
+
+def resolve_vertex_ai_env(
+    env: Mapping[str, str] | None = None,
+) -> dict[str, str | None]:
+    """Read standard Vertex AI runtime environment variables.
+
+    Args:
+        env: Optional environment mapping (defaults to ``os.environ``).
+
+    Returns:
+        Mapping of standard Vertex AI environment variable names to their
+        configured values (or ``None`` if unset).
+    """
+    source = os.environ if env is None else env
+    return {key: source.get(key) or None for key in VERTEX_AI_ENV_KEYS}
+
+
+def build_gcs_rsync_command(
+    source: str,
+    destination: str,
+    *,
+    delete_unmatched: bool = False,
+) -> list[str]:
+    """Build a directory sync command using ``gcloud storage`` or ``gsutil``.
+
+    Prefers ``gcloud storage rsync`` and falls back to ``gsutil -m rsync``.
+
+    Args:
+        source: Source local path or ``gs://`` URI.
+        destination: Destination local path or ``gs://`` URI.
+        delete_unmatched: If ``True``, delete destination objects missing from
+            ``source``.
+
+    Returns:
+        Command argument list ready for :func:`subprocess.run`.
+
+    Raises:
+        RuntimeError: If neither ``gcloud`` nor ``gsutil`` is available on
+            ``PATH``.
+    """
+    if shutil.which("gcloud") is not None:
+        cmd = ["gcloud", "storage", "rsync", "-r"]
+        if delete_unmatched:
+            cmd.append("--delete-unmatched-destination-objects")
+        cmd.extend([source, destination])
+        return cmd
+
+    if shutil.which("gsutil") is not None:
+        cmd = ["gsutil", "-m", "rsync", "-r"]
+        if delete_unmatched:
+            cmd.append("-d")
+        cmd.extend([source, destination])
+        return cmd
+
+    raise RuntimeError(
+        "Neither 'gcloud' nor 'gsutil' CLI is available on PATH. "
+        "Install the Google Cloud SDK or use /gcs/ FUSE mounts on Vertex AI."
+    )
+
+
+def sync_from_gcs(
+    gcs_uri: str,
+    local_dir: str | Path,
+    *,
+    dry_run: bool = False,
+    delete_unmatched: bool = False,
+) -> list[str]:
+    """Synchronize a GCS prefix down to a local directory.
+
+    Args:
+        gcs_uri: Source GCS URI (``gs://bucket/prefix``).
+        local_dir: Local destination directory (created if missing).
+        dry_run: If ``True``, log and return the command without executing it.
+        delete_unmatched: If ``True``, remove local files absent from GCS.
+
+    Returns:
+        The rsync command list that was built (and executed unless
+        ``dry_run`` is ``True``).
+
+    Raises:
+        ValueError: If ``gcs_uri`` is invalid.
+        RuntimeError: If neither ``gcloud`` nor ``gsutil`` is available.
+        subprocess.CalledProcessError: If the sync command exits non-zero.
+    """
+    parse_gcs_uri(gcs_uri)
+    destination = Path(local_dir)
+    if not dry_run:
+        destination.mkdir(parents=True, exist_ok=True)
+
+    cmd = build_gcs_rsync_command(
+        gcs_uri,
+        str(destination),
+        delete_unmatched=delete_unmatched,
+    )
+    if dry_run:
+        logger.info("Dry-run GCS download", extra={"command": cmd})
+        return cmd
+
+    logger.info(
+        "Downloading from GCS",
+        extra={"source": gcs_uri, "destination": str(destination)},
+    )
+    subprocess.run(cmd, check=True)
+    return cmd
+
+
+def sync_to_gcs(
+    local_dir: str | Path,
+    gcs_uri: str,
+    *,
+    dry_run: bool = False,
+    delete_unmatched: bool = False,
+) -> list[str]:
+    """Synchronize a local directory up to a GCS prefix.
+
+    Args:
+        local_dir: Existing local source directory.
+        gcs_uri: Destination GCS URI (``gs://bucket/prefix``).
+        dry_run: If ``True``, log and return the command without executing it.
+        delete_unmatched: If ``True``, remove GCS objects absent locally.
+
+    Returns:
+        The rsync command list that was built (and executed unless
+        ``dry_run`` is ``True``).
+
+    Raises:
+        ValueError: If ``gcs_uri`` is invalid.
+        FileNotFoundError: If ``local_dir`` does not exist or is not a
+            directory.
+        RuntimeError: If neither ``gcloud`` nor ``gsutil`` is available.
+        subprocess.CalledProcessError: If the sync command exits non-zero.
+    """
+    parse_gcs_uri(gcs_uri)
+    source = Path(local_dir)
+    if not source.is_dir():
+        raise FileNotFoundError(f"Local source directory does not exist: {source}")
+
+    cmd = build_gcs_rsync_command(
+        str(source),
+        gcs_uri,
+        delete_unmatched=delete_unmatched,
+    )
+    if dry_run:
+        logger.info("Dry-run GCS upload", extra={"command": cmd})
+        return cmd
+
+    logger.info(
+        "Uploading to GCS",
+        extra={"source": str(source), "destination": gcs_uri},
+    )
+    subprocess.run(cmd, check=True)
+    return cmd
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Sync directories between local storage and Google Cloud Storage.",
+    )
+    add_logging_arguments(parser)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    download = subparsers.add_parser("download", help="Sync a GCS URI to a local dir.")
+    download.add_argument("gcs_uri", help="Source GCS URI (gs://bucket/prefix).")
+    download.add_argument("local_dir", help="Local destination directory.")
+    download.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Log the sync command without executing it.",
+    )
+    download.add_argument(
+        "--delete-unmatched",
+        action="store_true",
+        help="Delete local files missing from the GCS source.",
+    )
+
+    upload = subparsers.add_parser("upload", help="Sync a local dir to a GCS URI.")
+    upload.add_argument("local_dir", help="Local source directory.")
+    upload.add_argument("gcs_uri", help="Destination GCS URI (gs://bucket/prefix).")
+    upload.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Log the sync command without executing it.",
+    )
+    upload.add_argument(
+        "--delete-unmatched",
+        action="store_true",
+        help="Delete GCS objects missing from the local source.",
+    )
+
+    return parser
+
+
+def _main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    configure_logging_from_args(args)
+
+    if args.command == "download":
+        sync_from_gcs(
+            args.gcs_uri,
+            args.local_dir,
+            dry_run=args.dry_run,
+            delete_unmatched=args.delete_unmatched,
+        )
+    else:
+        sync_to_gcs(
+            args.local_dir,
+            args.gcs_uri,
+            dry_run=args.dry_run,
+            delete_unmatched=args.delete_unmatched,
+        )
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(_main())

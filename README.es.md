@@ -126,9 +126,11 @@ Los resultados indican que es posible identificar modelos de vehículos de forma
 
 ## Estructura del repositorio
 
-- [`src/`](src): Módulos centrales orientados a objetos (`config`, `data`, `models`, `clustering`, `pipeline`, `utils`).
-- [`scripts/`](scripts): Scripts ejecutables para Etapa 1 (entrenamiento/extracción), Etapa 2 (*clustering*), extracción (`JSON → CSV`), análisis estadístico y visualización.
+- [`src/`](src): Módulos centrales orientados a objetos (`config`, `data`, `models`, `clustering`, `pipeline`, `utils` — incluyendo `logging.py` y `gcs.py`).
+- [`scripts/`](scripts): Scripts ejecutables para Etapa 1 (entrenamiento/extracción), Etapa 2 (*clustering*), extracción (`JSON → CSV`), análisis estadístico, visualización y operaciones GCP (`scripts/cloud/`).
 - [`configs/`](configs): Archivos YAML separados por etapa: `configs/training/*.yaml` (entrenamiento y extracción en GPU) y `configs/clustering.yaml` (reducción y *clustering* en CPU).
+- [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml) y [`docker/`](docker): Imágenes multi-target (`gpu`, `cpu`, `dev`) con *entrypoint* compatible con GCS.
+- [`infra/terraform/`](infra/terraform): Infraestructura modular en Terraform para GCP (APIs, VPC/NAT, GCS, Artifact Registry, IAM, VMs GCE GPU/CPU, Vertex AI Workbench y TensorBoard).
 - [`tests/`](tests): Pruebas unitarias y de integración.
 - [`pyproject.toml`](pyproject.toml) y [`uv.lock`](uv.lock): Definición del proyecto y bloqueo de dependencias con `uv`.
 
@@ -172,10 +174,50 @@ uv run scripts/visualization/visualize_vision_models.py
 uv run scripts/visualization/visualize_clip_layers.py
 ```
 
-**Logging estructurado y métricas ML (`src.utils.logging`, v2.1.0):**
+**Logging estructurado y métricas ML (`src.utils.logging`, v2.1.0+):**
 - Logging basado únicamente en la biblioteca estándar con formato de consola legible y JSON-lines compatible con GCP Cloud Logging (`timestamp`, `severity`, `message`, `logger`, `module`, `line`, contexto y extras).
 - Configurable por flags CLI (`--log-level`, `--log-format console|json`, `--log-file`) o variables de entorno (`LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`).
 - Cada ejecución de Etapa 1 y Etapa 2 guarda automáticamente `run.log` (texto legible), `events.jsonl` (eventos estructurados con contexto `stage`/`experiment`) y `metrics.jsonl` (hiperparámetros, métricas por época/clustering y resumen).
+
+**Ejecución con Docker (v2.2.0):**
+
+```bash
+# Construir imágenes para Etapa 1 (GPU) y Etapa 2 (CPU)
+docker build --target gpu -t compcars-gpu:2.2.0 .
+docker build --target cpu -t compcars-cpu:2.2.0 .
+
+# Ejecutar localmente con Docker Compose
+docker compose up stage1-gpu
+docker compose up stage2-cpu
+docker compose --profile test run --rm dev-test
+```
+
+El *entrypoint* (`docker/entrypoint.sh`) soporta sincronización opcional con `GCS_DATA_URI` / `GCS_OUTPUT_URI` mediante `python -m src.utils.gcs` (se omite automáticamente cuando Vertex AI monta buckets bajo `/gcs/`).
+
+**Infraestructura GCP con Terraform y Vertex AI (v2.2.0):**
+
+La configuración modular en [`infra/terraform/`](infra/terraform/README.md) aprovisiona VPC/NAT + SSH solo vía IAP, buckets GCS (`data`, `artifacts`, `vertex-staging`), Artifact Registry, IAM con privilegio mínimo, VMs GCE Spot con *toggles* (GPU T4 + CPU `c4-standard-16` con `hyperdisk-balanced`), y Vertex AI TensorBoard + Workbench opcional.
+
+```bash
+# Aprovisionar infraestructura
+cd infra/terraform
+cp terraform.tfvars.example terraform.tfvars
+terraform init && terraform plan -out=tfplan && terraform apply tfplan
+
+# Construir y subir imágenes a Artifact Registry
+cd ../..
+GCP_PROJECT_ID=tu-proyecto ./scripts/cloud/build_and_push.sh --target all --tag 2.2.0
+
+# Simular (dry-run) un CustomJob de Vertex AI
+python scripts/cloud/submit_vertex_job.py \
+  --stage stage1 \
+  --project tu-proyecto \
+  --region us-central1 \
+  --image-uri us-central1-docker.pkg.dev/tu-proyecto/compcars-dev-docker/compcars-gpu:2.2.0 \
+  --data-bucket compcars-dev-tu-proyecto-data \
+  --artifacts-bucket compcars-dev-tu-proyecto-artifacts \
+  --spot --dry-run
+```
 
 **Ejecución de pruebas:**
 

@@ -127,9 +127,11 @@ The results indicate that vehicle models can be identified in an unsupervised wa
 
 ## Repository structure
 
-- [`src/`](src): Core object-oriented modules (`config`, `data`, `models`, `clustering`, `pipeline`, `utils`).
-- [`scripts/`](scripts): Executable scripts for Stage 1 training/extraction, Stage 2 clustering, extraction (`JSON → CSV`), statistical analysis and visualization.
+- [`src/`](src): Core object-oriented modules (`config`, `data`, `models`, `clustering`, `pipeline`, `utils` — including `logging.py` and `gcs.py`).
+- [`scripts/`](scripts): Executable scripts for Stage 1 training/extraction, Stage 2 clustering, extraction (`JSON → CSV`), statistical analysis, visualization, and GCP operations (`scripts/cloud/`).
 - [`configs/`](configs): Stage-separated YAML files: `configs/training/*.yaml` (GPU fine-tuning and extraction) and `configs/clustering.yaml` (CPU dimensionality reduction and clustering).
+- [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), and [`docker/`](docker): Multi-target container builds (`gpu`, `cpu`, `dev`) with GCS-aware entrypoint.
+- [`infra/terraform/`](infra/terraform): Modular Terraform infrastructure for GCP (APIs, VPC/NAT, GCS, Artifact Registry, IAM, GCE GPU/CPU VMs, Vertex AI Workbench & TensorBoard).
 - [`tests/`](tests): Unit and integration tests.
 - [`pyproject.toml`](pyproject.toml) and [`uv.lock`](uv.lock): Project definition and dependency lock with `uv`.
 
@@ -173,10 +175,50 @@ uv run scripts/visualization/visualize_vision_models.py
 uv run scripts/visualization/visualize_clip_layers.py
 ```
 
-**Structured logging & ML metrics (`src.utils.logging`, v2.1.0):**
+**Structured logging & ML metrics (`src.utils.logging`, v2.1.0+):**
 - Zero-dependency stdlib logging with console and GCP Cloud Logging-compatible JSON-lines (`timestamp`, `severity`, `message`, `logger`, `module`, `line`, context & extras).
 - Configurable via CLI flags (`--log-level`, `--log-format console|json`, `--log-file`) or environment variables (`LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`).
 - Each Stage 1 and Stage 2 run automatically writes `run.log` (human-readable), `events.jsonl` (structured logs with `stage`/`experiment` context), and `metrics.jsonl` (hyperparameters, epoch/clustering metrics, and summary).
+
+**Docker execution (v2.2.0):**
+
+```bash
+# Build Stage 1 (GPU) and Stage 2 (CPU) images
+docker build --target gpu -t compcars-gpu:2.2.0 .
+docker build --target cpu -t compcars-cpu:2.2.0 .
+
+# Run locally with Docker Compose
+docker compose up stage1-gpu
+docker compose up stage2-cpu
+docker compose --profile test run --rm dev-test
+```
+
+The container entrypoint (`docker/entrypoint.sh`) supports optional `GCS_DATA_URI` / `GCS_OUTPUT_URI` sync via `python -m src.utils.gcs` (skipped automatically when Vertex AI mounts buckets under `/gcs/`).
+
+**GCP infrastructure with Terraform & Vertex AI (v2.2.0):**
+
+Modular Terraform lives in [`infra/terraform/`](infra/terraform/README.md) and provisions VPC/NAT + IAP-only SSH, GCS buckets (`data`, `artifacts`, `vertex-staging`), Artifact Registry, least-privilege IAM, toggleable GCE Spot VMs (GPU T4 + CPU `c4-standard-16` with `hyperdisk-balanced`), and Vertex AI TensorBoard + optional Workbench.
+
+```bash
+# Provision infrastructure
+cd infra/terraform
+cp terraform.tfvars.example terraform.tfvars
+terraform init && terraform plan -out=tfplan && terraform apply tfplan
+
+# Build & push images to Artifact Registry
+cd ../..
+GCP_PROJECT_ID=your-project ./scripts/cloud/build_and_push.sh --target all --tag 2.2.0
+
+# Dry-run a Vertex AI CustomJob spec
+python scripts/cloud/submit_vertex_job.py \
+  --stage stage1 \
+  --project your-project \
+  --region us-central1 \
+  --image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:2.2.0 \
+  --data-bucket compcars-dev-your-project-data \
+  --artifacts-bucket compcars-dev-your-project-artifacts \
+  --spot --dry-run
+```
 
 **Running tests:**
 

@@ -81,3 +81,18 @@ documentos/
 
 # Keep lockfile for reproducible uv sync
 !uv.lock
+
+# Terraform local state and sensitive variables
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfvars
+!*.tfvars.example
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+*.tfplan
+tfplan

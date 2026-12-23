@@ -1,0 +1,60 @@
+# Version control
+.git/
+.gitignore
+
+# Virtual environments and caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Local datasets and generated artifacts
+dataset/
+dataset.csv
+experiments/
+results/
+logs/
+outputs/
+runs/
+documentos/
+*.pt
+*.pth
+*.npy
+*.npz
+*.pkl
+*.pickle
+*.log
+
+# Local secrets and env overrides
+.env
+.env.*
+!.env.example
+secrets.json
+
+# Terraform state and provider cache
+infra/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+*.tfvars
+!*.tfvars.example
+crash.log
+crash.*.log
+
+# Build/IDE artifacts
+*.egg-info/
+build/
+dist/
+.idea/
+.vscode/
+.DS_Store

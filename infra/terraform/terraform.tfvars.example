@@ -1,0 +1,44 @@
+# Copy to `terraform.tfvars` (git-ignored) and fill in your GCP project ID.
+
+project_id  = "your-gcp-project-id"
+region      = "us-central1"
+zone        = "us-central1-a"
+environment = "dev"
+name_prefix = "compcars"
+
+# Optional extra labels
+labels = {
+  owner = "ml-team"
+}
+
+# Feature toggles
+enable_gpu_vm               = true
+enable_cpu_vm               = true
+enable_vertex_workbench     = false
+enable_vertex_tensorboard   = true
+enable_cicd_service_account = true
+
+# Storage & Artifact Registry
+# storage_location    = "us-central1"
+storage_force_destroy = false
+artifact_keep_count   = 10
+
+# Stage 1 GPU VM
+gpu_vm_machine_type      = "n1-standard-4"
+gpu_vm_accelerator_type  = "nvidia-tesla-t4"
+gpu_vm_accelerator_count = 1
+gpu_vm_spot              = true
+gpu_vm_boot_disk_gb      = 100
+gpu_vm_data_disk_gb      = 200
+
+# Stage 2 CPU VM (c4-* families automatically use hyperdisk-balanced)
+cpu_vm_machine_type = "c4-standard-16"
+cpu_vm_spot         = true
+cpu_vm_boot_disk_gb = 100
+cpu_vm_data_disk_gb = 100
+
+# Vertex AI Workbench (only used when enable_vertex_workbench = true)
+workbench_machine_type      = "n1-standard-4"
+workbench_enable_gpu        = false
+workbench_accelerator_type  = "NVIDIA_TESLA_T4"
+workbench_accelerator_count = 1

@@ -1,0 +1,16 @@
+# Copy this file to `backend.tf` after bootstrapping a dedicated GCS state bucket:
+#
+#   gcloud storage buckets create gs://YOUR_STATE_BUCKET \
+#     --project=YOUR_PROJECT_ID \
+#     --location=us-central1 \
+#     --uniform-bucket-level-access
+#   gcloud storage buckets update gs://YOUR_STATE_BUCKET --versioning
+#
+# Then run: terraform init -migrate-state
+
+terraform {
+  backend "gcs" {
+    bucket = "REPLACE_WITH_YOUR_TFSTATE_BUCKET"
+    prefix = "compcars/terraform/state"
+  }
+}
