@@ -29,6 +29,7 @@ from src.config.defaults import (
     DEFAULT_GENERATE_VISUALIZATIONS,
     DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ,
     DEFAULT_MIN_IMAGES,
+    DEFAULT_MLFLOW_EXPERIMENT_NAME,
     DEFAULT_N_CLUSTERS_TO_VISUALIZE,
     DEFAULT_N_JOBS,
     DEFAULT_REDUCER_BATCH_SIZE,
@@ -1047,7 +1048,15 @@ class EmbeddingsPipeline:
             ),
             experiment_log_files(experiment_dir),
             MetricLogger(
-                experiment_dir / "metrics.jsonl", logger=logger
+                experiment_dir / "metrics.jsonl",
+                logger=logger,
+                mlflow_tracking_uri=self.config.get("mlflow_tracking_uri"),
+                mlflow_experiment_name=str(
+                    self.config.get(
+                        "mlflow_experiment_name", DEFAULT_MLFLOW_EXPERIMENT_NAME
+                    )
+                ),
+                mlflow_run_name=f"{self.experiment_name}_{mode}",
             ) as metric_logger,
         ):
             seed = int(self.config.get("seed", DEFAULT_SEED))
@@ -1114,6 +1123,7 @@ class EmbeddingsPipeline:
                     output_dir=output_dir,
                     analysis_type="finetuned_only" if mode == "finetuned" else mode,
                 )
+                metric_logger.log_artifact(saved_dir / "results.json")
                 self.results["saved_to"] = str(saved_dir)
                 return self.results
             except EmbeddingsPipelineError as exc:

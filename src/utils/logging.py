@@ -540,11 +540,32 @@ def log_metrics(
         if active is not None:
             active._append_jsonl(record)
             active._write_tensorboard_scalars(record)
+            active._write_mlflow_metrics(record)
     return record
 
 
+def _flatten_mlflow_params(
+    params: Mapping[str, Any],
+    prefix: str = "",
+) -> dict[str, str]:
+    """Flatten nested parameter dicts into MLflow-compatible string values."""
+    flattened: dict[str, str] = {}
+    for key, value in params.items():
+        full_key = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(value, Mapping):
+            flattened.update(_flatten_mlflow_params(value, prefix=full_key))
+        else:
+            raw = (
+                json.dumps(value, cls=_SafeLogJSONEncoder)
+                if isinstance(value, (list, tuple))
+                else str(value)
+            )
+            flattened[full_key] = raw[:500]
+    return flattened
+
+
 class MetricLogger:
-    """Structured ML logger writing JSONL events and optional TensorBoard scalars.
+    """Structured ML logger writing JSONL, optional TensorBoard, and MLflow.
 
     Can be used as a context manager to automatically capture module-level
     :func:`log_metrics` calls emitted inside the block.
@@ -556,6 +577,11 @@ class MetricLogger:
         *,
         logger: logging.Logger | None = None,
         tensorboard_dir: str | Path | None = None,
+        mlflow_tracking_uri: str | Path | None = None,
+        mlflow_experiment_name: str | None = None,
+        mlflow_run_name: str | None = None,
+        mlflow_nested: bool = False,
+        mlflow_tags: Mapping[str, Any] | None = None,
     ) -> None:
         """Initialize the metric logger.
 
@@ -564,6 +590,14 @@ class MetricLogger:
             logger: Optional logger used to emit events to standard handlers.
             tensorboard_dir: Optional directory for TensorBoard event files
                 (defaults to ``AIP_TENSORBOARD_LOG_DIR`` env var when unset).
+            mlflow_tracking_uri: Optional MLflow tracking URI (defaults to
+                ``MLFLOW_TRACKING_URI`` env var when unset).
+            mlflow_experiment_name: Optional MLflow experiment name (defaults
+                to ``MLFLOW_EXPERIMENT_NAME`` or ``"compcars"``).
+            mlflow_run_name: Optional MLflow run name.
+            mlflow_nested: Whether to open a nested MLflow child run (useful
+                for Optuna HPO trials).
+            mlflow_tags: Optional tags attached to the MLflow run.
         """
         self.metrics_path = Path(metrics_path) if metrics_path is not None else None
         self._logger = logger if logger is not None else get_logger(__name__)
@@ -575,6 +609,32 @@ class MetricLogger:
         self.tensorboard_dir = Path(raw_tb_dir) if raw_tb_dir else None
         self._tb_writer: Any = None
         self._tb_unavailable = False
+
+        raw_mlflow_uri = (
+            str(mlflow_tracking_uri)
+            if mlflow_tracking_uri is not None
+            else os.environ.get("MLFLOW_TRACKING_URI")
+        )
+        self.mlflow_tracking_uri: str | None = (
+            raw_mlflow_uri.strip()
+            if raw_mlflow_uri and raw_mlflow_uri.strip()
+            else None
+        )
+        self.mlflow_experiment_name: str = (
+            mlflow_experiment_name
+            if mlflow_experiment_name is not None
+            else os.environ.get("MLFLOW_EXPERIMENT_NAME", "compcars")
+        )
+        self.mlflow_run_name = mlflow_run_name
+        self.mlflow_nested = bool(mlflow_nested)
+        self.mlflow_tags = (
+            {str(k): str(v) for k, v in mlflow_tags.items()}
+            if mlflow_tags is not None
+            else {}
+        )
+        self._mlflow_module: Any = None
+        self._mlflow_run: Any = None
+        self._mlflow_unavailable = False
         self._ctx_tokens: list[contextvars.Token[MetricLogger | None]] = []
 
     def _get_tb_writer(self) -> Any:
@@ -672,14 +732,127 @@ class MetricLogger:
             )
             return False
 
+    def _ensure_mlflow_run(self) -> Any:
+        """Lazily initialize an MLflow run when ``mlflow_tracking_uri`` is set."""
+        if self.mlflow_tracking_uri is None or self._mlflow_unavailable:
+            return None
+        if self._mlflow_run is not None:
+            return self._mlflow_module
+        try:
+            import mlflow
+
+            mlflow.set_tracking_uri(self.mlflow_tracking_uri)
+            mlflow.set_experiment(self.mlflow_experiment_name)
+            run_name = self.mlflow_run_name or get_log_context().get("experiment")
+            self._mlflow_run = mlflow.start_run(
+                run_name=str(run_name) if run_name else None,
+                nested=self.mlflow_nested,
+                tags=self.mlflow_tags or None,
+            )
+            self._mlflow_module = mlflow
+            return mlflow
+        except Exception as exc:
+            self._mlflow_unavailable = True
+            self._logger.debug(
+                "MLflow logging disabled (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+            return None
+
+    def _write_mlflow_metrics(self, record: Mapping[str, Any]) -> None:
+        """Emit numeric metric entries from ``record`` to MLflow."""
+        mlflow = self._ensure_mlflow_run()
+        if mlflow is None:
+            return
+        metrics = record.get("metrics") or record.get("summary")
+        if not isinstance(metrics, Mapping):
+            return
+        phase = record.get("phase")
+        global_step = record.get("step")
+        if global_step is None:
+            global_step = record.get("epoch", 0)
+        numeric_metrics: dict[str, float] = {}
+        for key, value in metrics.items():
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            tag = f"{phase}/{key}" if phase else str(key)
+            numeric_metrics[tag.replace("@", "_at_")] = float(value)
+        if numeric_metrics:
+            try:
+                mlflow.log_metrics(numeric_metrics, step=int(global_step))
+            except Exception as exc:
+                self._logger.debug(
+                    "MLflow metric logging skipped (%s): %s",
+                    type(exc).__name__,
+                    exc,
+                )
+
+    def _write_mlflow_params(self, params: Mapping[str, Any]) -> None:
+        """Emit flattened hyperparameters to MLflow."""
+        mlflow = self._ensure_mlflow_run()
+        if mlflow is None:
+            return
+        flat = _flatten_mlflow_params(params)
+        if not flat:
+            return
+        try:
+            mlflow.log_params(flat)
+        except Exception as exc:
+            self._logger.debug(
+                "MLflow param logging skipped (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+
+    def log_artifact(
+        self,
+        local_path: str | Path,
+        *,
+        artifact_path: str | None = None,
+    ) -> bool:
+        """Register a local file or directory as an MLflow artifact.
+
+        Args:
+            local_path: File or directory path to upload.
+            artifact_path: Optional subdirectory inside the MLflow run.
+
+        Returns:
+            ``True`` when logged to MLflow, ``False`` otherwise.
+        """
+        mlflow = self._ensure_mlflow_run()
+        if mlflow is None:
+            return False
+        path = Path(local_path)
+        if not path.exists():
+            return False
+        try:
+            if path.is_dir():
+                mlflow.log_artifacts(str(path), artifact_path=artifact_path)
+            else:
+                mlflow.log_artifact(str(path), artifact_path=artifact_path)
+            return True
+        except Exception as exc:
+            self._logger.debug(
+                "MLflow artifact logging skipped (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
+            return False
+
     def close(self) -> None:
-        """Flush and close the optional TensorBoard writer."""
+        """Flush and close optional TensorBoard and MLflow sinks."""
         if self._tb_writer is not None:
             with contextlib.suppress(Exception):
                 self._tb_writer.flush()
             with contextlib.suppress(Exception):
                 self._tb_writer.close()
             self._tb_writer = None
+        if self._mlflow_run is not None and self._mlflow_module is not None:
+            with contextlib.suppress(Exception):
+                self._mlflow_module.end_run()
+            self._mlflow_run = None
+            self._mlflow_module = None
 
     def __enter__(self) -> MetricLogger:
         """Activate this metric logger for nested :func:`log_metrics` calls."""
@@ -726,10 +899,11 @@ class MetricLogger:
         )
         self._append_jsonl(record)
         self._write_tensorboard_scalars(record)
+        self._write_mlflow_metrics(record)
         return record
 
     def log_hyperparams(self, params: Mapping[str, Any]) -> dict[str, Any]:
-        """Log experiment hyperparameters to both the logger and ``metrics.jsonl``."""
+        """Log experiment hyperparameters to logger, JSONL, and optional MLflow."""
         params_dict = dict(params)
         extra: dict[str, Any] = {
             "event": "hyperparams",
@@ -746,10 +920,11 @@ class MetricLogger:
             **extra,
         }
         self._append_jsonl(record)
+        self._write_mlflow_params(params_dict)
         return record
 
     def log_summary(self, summary: Mapping[str, Any]) -> dict[str, Any]:
-        """Log final experiment summary metrics to logger and ``metrics.jsonl``."""
+        """Log final experiment summary metrics to logger, JSONL, and MLflow."""
         summary_dict = dict(summary)
         extra: dict[str, Any] = {
             "event": "summary",
@@ -763,4 +938,5 @@ class MetricLogger:
             **extra,
         }
         self._append_jsonl(record)
+        self._write_mlflow_metrics(record)
         return record

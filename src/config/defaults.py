@@ -31,22 +31,31 @@ __all__ = [
     "DEFAULT_CONTRASTIVE_MARGIN",
     "DEFAULT_DESCRIPTION_INCLUDE",
     "DEFAULT_DYNAMIC_TRAIN_PAIRING",
+    "DEFAULT_EMBEDDING_MODE",
     "DEFAULT_EVALUATE_TEST",
     "DEFAULT_EXTRACT_TEST_EMBEDDINGS",
     "DEFAULT_FINETUNE_CRITERION",
     "DEFAULT_FINETUNE_EPOCHS",
     "DEFAULT_FINETUNE_OPTIMIZER_TYPE",
+    "DEFAULT_FUSION_DIM",
+    "DEFAULT_FUSION_TYPE",
     "DEFAULT_GENERATE_VISUALIZATIONS",
+    "DEFAULT_GRAD_ACCUM_STEPS",
     "DEFAULT_GRADIENT_CLIP_VALUE",
     "DEFAULT_GRAYSCALE",
     "DEFAULT_HEAD_LR",
     "DEFAULT_K",
     "DEFAULT_LOG_FORMAT",
     "DEFAULT_LOG_LEVEL",
+    "DEFAULT_LORA_ALPHA",
+    "DEFAULT_LORA_DROPOUT",
+    "DEFAULT_LORA_R",
     "DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ",
     "DEFAULT_MIN_IMAGES",
+    "DEFAULT_MLFLOW_EXPERIMENT_NAME",
     "DEFAULT_MODEL_NAME",
     "DEFAULT_MODEL_TYPE",
+    "DEFAULT_MULTIMODAL_LOSS",
     "DEFAULT_NORMALIZE",
     "DEFAULT_NUM_WORKERS",
     "DEFAULT_N_CLUSTERS_TO_VISUALIZE",
@@ -94,6 +103,7 @@ __all__ = [
     "MAKE_MODEL_FILE",
     "MODEL_CONFIGS",
     "MODEL_TYPES",
+    "MULTIMODAL_CONFIGS",
     "NOISY_LOGGERS",
     "SUPPORTED_MODEL_ATTRIBUTES",
     "UNKNOWN_TYPE",
@@ -161,8 +171,17 @@ DEFAULT_ONESHOT_RATIO: Final[float] = 1.0
 DEFAULT_P: Final[int] = 16
 DEFAULT_K: Final[int] = 4
 
-MODEL_TYPES: Final[set[str]] = {"vision", "textual", "multimodal"}
+MODEL_TYPES: Final[set[str]] = {"vision", "textual", "multimodal", "hybrid"}
 DEFAULT_MODEL_TYPE: Final[str] = "vision"
+DEFAULT_FUSION_TYPE: Final[str] = "concat_proj"
+DEFAULT_FUSION_DIM: Final[int] = 512
+DEFAULT_LORA_R: Final[int] = 8
+DEFAULT_LORA_ALPHA: Final[float] = 16.0
+DEFAULT_LORA_DROPOUT: Final[float] = 0.05
+DEFAULT_MULTIMODAL_LOSS: Final[str] = "auto"
+DEFAULT_EMBEDDING_MODE: Final[str] = "joint"
+DEFAULT_GRAD_ACCUM_STEPS: Final[int] = 1
+DEFAULT_MLFLOW_EXPERIMENT_NAME: Final[str] = "compcars"
 DESCRIPTION_OPTIONS: Final[set[str]] = {"", "make", "model", "full"}
 DEFAULT_DESCRIPTION_INCLUDE: Final[str] = ""
 
@@ -179,6 +198,8 @@ MODEL_CONFIGS: Final[dict[str, dict[str, str]]] = {
     "resnet": {"feature_attr": "fc", "feature_key": "in_features"},
     "densenet": {"feature_attr": "classifier", "feature_key": "in_features"},
     "efficientnet": {"feature_attr": "classifier", "feature_key": "in_features"},
+    "convnext": {"feature_attr": "classifier", "feature_key": "in_features"},
+    "maxvit": {"feature_attr": "classifier", "feature_key": "in_features"},
     "vit": {"feature_attr": "heads", "feature_key": "in_features"},
     "swin": {"feature_attr": "head", "feature_key": "in_features"},
 }
@@ -212,10 +233,32 @@ CLIP_DEFAULT_FINETUNING_PHASES: Final[dict[str, dict[str, Any]]] = {
 }
 
 CLIP_CONFIGS: Final[dict[str, dict[str, str]]] = {
-    "clip-vit-base-patch32": {"model_name": "openai/clip-vit-base-patch32"},
-    "clip-vit-base-patch16": {"model_name": "openai/clip-vit-base-patch16"},
-    "clip-vit-large-patch14": {"model_name": "openai/clip-vit-large-patch14"},
+    "clip-vit-base-patch32": {
+        "model_name": "openai/clip-vit-base-patch32",
+        "family": "clip",
+    },
+    "clip-vit-base-patch16": {
+        "model_name": "openai/clip-vit-base-patch16",
+        "family": "clip",
+    },
+    "clip-vit-large-patch14": {
+        "model_name": "openai/clip-vit-large-patch14",
+        "family": "clip",
+    },
+    "siglip-base-patch16-224": {
+        "model_name": "google/siglip-base-patch16-224",
+        "family": "siglip",
+    },
+    "siglip2-base-patch16-224": {
+        "model_name": "google/siglip2-base-patch16-224",
+        "family": "siglip",
+    },
+    "siglip-so400m-patch14-384": {
+        "model_name": "google/siglip-so400m-patch14-384",
+        "family": "siglip",
+    },
 }
+MULTIMODAL_CONFIGS: Final[dict[str, dict[str, str]]] = CLIP_CONFIGS
 
 DEFAULT_FINETUNE_CRITERION: Final[str] = "contrastive"
 DEFAULT_FINETUNE_OPTIMIZER_TYPE: Final[str] = "AdamW"

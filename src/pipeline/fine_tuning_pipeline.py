@@ -21,16 +21,25 @@ from src.config.defaults import (
     DEFAULT_CLIP_MODEL_NAME,
     DEFAULT_DESCRIPTION_INCLUDE,
     DEFAULT_DYNAMIC_TRAIN_PAIRING,
+    DEFAULT_EMBEDDING_MODE,
     DEFAULT_EXTRACT_TEST_EMBEDDINGS,
     DEFAULT_FINETUNE_CRITERION,
     DEFAULT_FINETUNE_EPOCHS,
     DEFAULT_FINETUNE_OPTIMIZER_TYPE,
+    DEFAULT_FUSION_DIM,
+    DEFAULT_FUSION_TYPE,
+    DEFAULT_GRAD_ACCUM_STEPS,
     DEFAULT_GRADIENT_CLIP_VALUE,
     DEFAULT_GRAYSCALE,
     DEFAULT_HEAD_LR,
     DEFAULT_K,
+    DEFAULT_LORA_ALPHA,
+    DEFAULT_LORA_DROPOUT,
+    DEFAULT_LORA_R,
+    DEFAULT_MLFLOW_EXPERIMENT_NAME,
     DEFAULT_MODEL_NAME,
     DEFAULT_MODEL_TYPE,
+    DEFAULT_MULTIMODAL_LOSS,
     DEFAULT_NUM_WORKERS,
     DEFAULT_OBJECTIVE,
     DEFAULT_P,
@@ -53,6 +62,7 @@ from src.config.defaults import (
 from src.data.car_dataset import create_car_dataset
 from src.data.transforms import create_standard_transform
 from src.models.clip_model import create_clip_model
+from src.models.hybrid_model import create_hybrid_model
 from src.models.metric_learning_losses import create_metric_learning_loss
 from src.models.vision_model import create_vision_model
 from src.utils.io_utils import to_numpy
@@ -160,9 +170,12 @@ class FineTuningPipeline:
             experiment_name or f"finetune_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         )
         raw_type = model_type or str(config.get("model_type", DEFAULT_MODEL_TYPE))
-        self.model_type = (
-            "clip" if raw_type in ("clip", "multimodal", "textual") else "vision"
-        )
+        if raw_type in ("clip", "siglip", "multimodal", "textual"):
+            self.model_type = "clip"
+        elif raw_type == "hybrid":
+            self.model_type = "hybrid"
+        else:
+            self.model_type = "vision"
         self.dataset_model_type = (
             str(config.get("model_type", "multimodal"))
             if self.model_type == "clip"
@@ -170,6 +183,8 @@ class FineTuningPipeline:
         )
         if self.model_type == "clip" and self.dataset_model_type == "vision":
             self.dataset_model_type = "multimodal"
+        if self.model_type == "hybrid":
+            self.dataset_model_type = "vision"
         self.dataset_dict: dict[str, Any] | None = None
         self.model: Any = None
         self.results: dict[str, Any] = {
@@ -258,7 +273,47 @@ class FineTuningPipeline:
             )
 
         device = torch.device(self.config.get("device", "cpu"))
-        if self.model_type == "vision":
+        lora_kwargs: dict[str, Any] = {
+            "use_lora": bool(self.config.get("use_lora", False)),
+            "lora_r": int(self.config.get("lora_r", DEFAULT_LORA_R)),
+            "lora_alpha": float(self.config.get("lora_alpha", DEFAULT_LORA_ALPHA)),
+            "lora_dropout": float(
+                self.config.get("lora_dropout", DEFAULT_LORA_DROPOUT)
+            ),
+            "lora_target_modules": self.config.get("lora_target_modules"),
+            "lora_backend": str(self.config.get("lora_backend", "native")),
+        }
+        if self.model_type == "hybrid":
+            cnn_name = self.config.get("cnn_model_name")
+            vit_name = self.config.get("transformer_model_name")
+            if not cnn_name or not vit_name:
+                raise FineTuningPipelineError(
+                    "Hybrid models require both 'cnn_model_name' and "
+                    "'transformer_model_name'."
+                )
+            self.model = create_hybrid_model(
+                cnn_model_name=str(cnn_name),
+                transformer_model_name=str(vit_name),
+                cnn_weights=self.config.get("cnn_weights", DEFAULT_WEIGHTS),
+                transformer_weights=self.config.get(
+                    "transformer_weights", DEFAULT_WEIGHTS
+                ),
+                fusion_type=str(self.config.get("fusion_type", DEFAULT_FUSION_TYPE)),
+                fusion_dim=int(self.config.get("fusion_dim", DEFAULT_FUSION_DIM)),
+                dropout=float(self.config.get("fusion_dropout", 0.1)),
+                freeze_cnn=bool(self.config.get("freeze_cnn", False)),
+                freeze_transformer=bool(self.config.get("freeze_transformer", False)),
+                pooling=str(self.config.get("pooling", "cls")),
+                device=device,
+                objective=self.config.get("objective", DEFAULT_OBJECTIVE),
+                dataset_dict=self.dataset_dict,
+                batch_size=self.config.get("batch_size", DEFAULT_BATCH_SIZE),
+                num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
+                pin_memory=self.config.get("pin_memory", DEFAULT_PIN_MEMORY),
+                name=f"hybrid_{self.experiment_name}",
+                **lora_kwargs,
+            )
+        elif self.model_type == "vision":
             model_name = self.config.get("model_name", DEFAULT_MODEL_NAME)
             self.model = create_vision_model(
                 name=f"{model_name}_{self.experiment_name}",
@@ -270,6 +325,8 @@ class FineTuningPipeline:
                 batch_size=self.config.get("batch_size", DEFAULT_BATCH_SIZE),
                 num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
                 pin_memory=self.config.get("pin_memory", DEFAULT_PIN_MEMORY),
+                pooling=str(self.config.get("pooling", "cls")),
+                **lora_kwargs,
             )
         else:
             model_name = self.config.get("model_name", DEFAULT_CLIP_MODEL_NAME)
@@ -282,6 +339,17 @@ class FineTuningPipeline:
                 batch_size=self.config.get("batch_size", DEFAULT_BATCH_SIZE),
                 num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
                 pin_memory=self.config.get("pin_memory", DEFAULT_PIN_MEMORY),
+                loss_type=str(
+                    self.config.get("multimodal_loss", DEFAULT_MULTIMODAL_LOSS)
+                ),
+                multi_positive=bool(self.config.get("multi_positive", False)),
+                use_learnable_temperature=bool(
+                    self.config.get("use_learnable_temperature", True)
+                ),
+                embedding_mode=str(
+                    self.config.get("embedding_mode", DEFAULT_EMBEDDING_MODE)
+                ),
+                **lora_kwargs,
             )
 
         if self.config.get("compile_model", False) and hasattr(torch, "compile"):
@@ -437,7 +505,7 @@ class FineTuningPipeline:
             resolved_ckpt_dir, resume_from=resume_from
         )
 
-        if self.model_type == "vision":
+        if self.model_type in ("vision", "hybrid"):
             return self._run_vision_finetuning(
                 checkpoint_dir=resolved_ckpt_dir,
                 resume_from=resolved_resume,
@@ -531,9 +599,6 @@ class FineTuningPipeline:
             self.config.get("finetune_optimizer_weight_decay", DEFAULT_WEIGHT_DECAY)
         )
 
-        backbone_decay, backbone_no_decay = _split_weight_decay_params(
-            self.model.model.named_parameters()
-        )
         head_decay, head_no_decay = _split_weight_decay_params(
             self.model.head_layer.named_parameters()
         )
@@ -541,16 +606,44 @@ class FineTuningPipeline:
             criterion.named_parameters()
         )
 
-        optimizer_groups: list[dict[str, Any]] = [
-            {
-                "params": backbone_decay,
-                "lr": base_lr,
-                "weight_decay": weight_decay,
-            },
-            {"params": backbone_no_decay, "lr": base_lr, "weight_decay": 0.0},
-            {"params": head_decay, "lr": head_lr, "weight_decay": weight_decay},
-            {"params": head_no_decay, "lr": head_lr, "weight_decay": 0.0},
-        ]
+        if self.model_type == "hybrid":
+            cnn_lr = float(self.config.get("cnn_lr") or base_lr)
+            vit_lr = float(self.config.get("transformer_lr") or base_lr)
+            fus_lr = float(self.config.get("fusion_lr") or head_lr)
+            cnn_decay, cnn_no_decay = _split_weight_decay_params(
+                self.model.model.cnn_named_parameters()
+            )
+            vit_decay, vit_no_decay = _split_weight_decay_params(
+                self.model.model.transformer_named_parameters()
+            )
+            fus_decay, fus_no_decay = _split_weight_decay_params(
+                self.model.model.fusion_named_parameters()
+            )
+            optimizer_groups = [
+                {"params": cnn_decay, "lr": cnn_lr, "weight_decay": weight_decay},
+                {"params": cnn_no_decay, "lr": cnn_lr, "weight_decay": 0.0},
+                {"params": vit_decay, "lr": vit_lr, "weight_decay": weight_decay},
+                {"params": vit_no_decay, "lr": vit_lr, "weight_decay": 0.0},
+                {"params": fus_decay, "lr": fus_lr, "weight_decay": weight_decay},
+                {"params": fus_no_decay, "lr": fus_lr, "weight_decay": 0.0},
+                {"params": head_decay, "lr": head_lr, "weight_decay": weight_decay},
+                {"params": head_no_decay, "lr": head_lr, "weight_decay": 0.0},
+            ]
+            optimizer_groups = [g for g in optimizer_groups if g["params"]]
+        else:
+            backbone_decay, backbone_no_decay = _split_weight_decay_params(
+                self.model.model.named_parameters()
+            )
+            optimizer_groups = [
+                {
+                    "params": backbone_decay,
+                    "lr": base_lr,
+                    "weight_decay": weight_decay,
+                },
+                {"params": backbone_no_decay, "lr": base_lr, "weight_decay": 0.0},
+                {"params": head_decay, "lr": head_lr, "weight_decay": weight_decay},
+                {"params": head_no_decay, "lr": head_lr, "weight_decay": 0.0},
+            ]
         if criterion_decay or criterion_no_decay:
             criterion_lr = head_lr if head_lr > 0 else base_lr
             if criterion_decay:
@@ -684,28 +777,36 @@ class FineTuningPipeline:
         optimizer_cls = getattr(torch.optim, optimizer_type)
 
         training_history: dict[str, Any] = {}
+        aux_weight = float(self.config.get("auxiliary_metric_weight", 0.0))
+        aux_cfg = self.config.get("auxiliary_metric_criterion")
+        aux_criterion: torch.nn.Module | None = None
+        if aux_cfg and aux_weight > 0.0:
+            aux_dict = {"type": aux_cfg} if isinstance(aux_cfg, str) else dict(aux_cfg)
+            aux_type = str(aux_dict.pop("type"))
+            aux_criterion = create_metric_learning_loss(aux_type, **aux_dict).to(
+                self.model.device
+            )
+
         for phase_name, phase_params in clip_finetuning_phases.items():
             logger.info(f"Starting phase: {phase_name}")
-            phase_type = phase_params.get("type", "text")
+            phase_type = str(phase_params.get("type", "text"))
             phase_lr = float(phase_params.get("lr", 1e-5))
             phase_num_vision_layers = int(phase_params.get("num_vision_layers", 1))
             phase_num_text_layers = int(phase_params.get("num_text_layers", -1))
+            phase_grad_accum = int(
+                phase_params.get(
+                    "grad_accum_steps",
+                    self.config.get("grad_accum_steps", DEFAULT_GRAD_ACCUM_STEPS),
+                )
+            )
 
             if phase_type == "text":
                 self.model.unfreeze_text_encoder(num_layers=phase_num_text_layers)
-            elif phase_type == "vision":
-                self.model.unfreeze_vision_final_layers(
-                    num_layers=phase_num_vision_layers
+                params_with_decay, params_no_decay = _split_weight_decay_params(
+                    self.model.model.named_parameters(),
+                    no_decay_terms=("bias", "bn", "norm", "ln"),
                 )
-            else:
-                raise ValueError(f"Phase type '{phase_type}' is not supported.")
-
-            params_with_decay, params_no_decay = _split_weight_decay_params(
-                self.model.model.named_parameters(),
-                no_decay_terms=("bias", "bn", "norm", "ln"),
-            )
-            optimizer = optimizer_cls(
-                [
+                optimizer_groups: list[dict[str, Any]] = [
                     {
                         "params": params_with_decay,
                         "lr": phase_lr,
@@ -713,7 +814,52 @@ class FineTuningPipeline:
                     },
                     {"params": params_no_decay, "lr": phase_lr, "weight_decay": 0.0},
                 ]
-            )
+            elif phase_type == "vision":
+                self.model.unfreeze_vision_final_layers(
+                    num_layers=phase_num_vision_layers
+                )
+                params_with_decay, params_no_decay = _split_weight_decay_params(
+                    self.model.model.named_parameters(),
+                    no_decay_terms=("bias", "bn", "norm", "ln"),
+                )
+                optimizer_groups = [
+                    {
+                        "params": params_with_decay,
+                        "lr": phase_lr,
+                        "weight_decay": weight_decay,
+                    },
+                    {"params": params_no_decay, "lr": phase_lr, "weight_decay": 0.0},
+                ]
+            elif phase_type in ("joint", "both"):
+                self.model.unfreeze_joint(
+                    num_vision_layers=phase_num_vision_layers,
+                    num_text_layers=phase_num_text_layers,
+                    train_logit_scale=bool(
+                        phase_params.get(
+                            "train_logit_scale",
+                            self.config.get("use_learnable_temperature", True),
+                        )
+                    ),
+                )
+                optimizer_groups = self.model.get_parameter_groups(
+                    vision_lr=float(phase_params.get("vision_lr", phase_lr)),
+                    text_lr=float(phase_params.get("text_lr", phase_lr)),
+                    projection_lr=(
+                        float(phase_params["projection_lr"])
+                        if "projection_lr" in phase_params
+                        else None
+                    ),
+                    temperature_lr=(
+                        float(phase_params["temperature_lr"])
+                        if "temperature_lr" in phase_params
+                        else None
+                    ),
+                    weight_decay=weight_decay,
+                )
+            else:
+                raise ValueError(f"Phase type '{phase_type}' is not supported.")
+
+            optimizer = optimizer_cls(optimizer_groups)
 
             params_info = self.model.get_trainable_params_count()
             logger.info(
@@ -736,6 +882,9 @@ class FineTuningPipeline:
                 use_amp=use_amp,
                 amp_dtype=str(self.config.get("amp_dtype", "float16")),
                 resume_from=resume_from,
+                grad_accum_steps=phase_grad_accum,
+                auxiliary_metric_criterion=aux_criterion,
+                auxiliary_metric_weight=aux_weight,
             )
             logger.info(f"Phase {phase_name} complete")
 
@@ -895,7 +1044,15 @@ class FineTuningPipeline:
             log_context(stage="training", experiment=self.experiment_name),
             experiment_log_files(experiment_dir),
             MetricLogger(
-                experiment_dir / "metrics.jsonl", logger=logger
+                experiment_dir / "metrics.jsonl",
+                logger=logger,
+                mlflow_tracking_uri=self.config.get("mlflow_tracking_uri"),
+                mlflow_experiment_name=str(
+                    self.config.get(
+                        "mlflow_experiment_name", DEFAULT_MLFLOW_EXPERIMENT_NAME
+                    )
+                ),
+                mlflow_run_name=self.experiment_name,
             ) as metric_logger,
         ):
             seed = int(self.config.get("seed", DEFAULT_SEED))
@@ -979,6 +1136,7 @@ class FineTuningPipeline:
                 metric_logger.log_summary(self.results["summary"])
 
                 saved_dir = self.save_results(save_dir=save_dir, output_dir=output_dir)
+                metric_logger.log_artifact(saved_dir / "results.json")
                 self.results["saved_to"] = str(saved_dir)
                 return self.results
 

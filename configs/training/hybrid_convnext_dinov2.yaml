@@ -1,0 +1,61 @@
+# Dual-branch CNN + Transformer hybrid (ConvNeXt-Tiny + DINOv2-Small, ~51M params)
+
+views: ["front", "rear"]
+class_granularity: "model+year"
+min_images: 8
+train_ratio: 0.7
+val_ratio: 0.15
+test_ratio: 0.15
+split_strategy: "stratified"
+dynamic_train_pairing: true
+extract_test_embeddings: true
+seed: 333
+image_size: [224, 224]
+grayscale: false
+use_bbox: true
+augment: true
+include_oneshot_in_test: true
+oneshot_ratio: 1.0
+
+model_type: "hybrid"
+cnn_model_name: "tv:convnext_tiny"
+transformer_model_name: "dinov2-small"
+cnn_weights: "DEFAULT"
+transformer_weights: "DEFAULT"
+pooling: "cls"
+fusion_type: "gated"
+fusion_dim: 512
+fusion_dropout: 0.1
+freeze_cnn: false
+freeze_transformer: false
+objective: "metric_learning"
+
+sampling_strategy: "pk"
+batch_size: 48
+p_classes: 12
+k_samples: 4
+num_workers: 2
+pin_memory: true
+device: "cuda"
+
+finetune_epochs: 40
+finetune_criterion:
+  type: "multisimilarity"
+  alpha: 2.0
+  beta: 50.0
+  base: 0.5
+finetune_optimizer_type: "AdamW"
+cnn_lr: 1.0e-4
+transformer_lr: 2.0e-5
+fusion_lr: 5.0e-4
+finetune_optimizer_weight_decay: 1.0e-2
+use_scheduler: true
+scheduler_type: "cosine_warmup"
+warmup_epochs: 5
+use_early_stopping: true
+patience: 10
+gradient_clip_value: 1.0
+
+use_amp: true
+amp_dtype: "auto"
+mlflow_experiment_name: "compcars"

@@ -15,8 +15,8 @@ import src.pipeline as pipeline_pkg
 from scripts.pipeline import embeddings as embeddings_cli
 from scripts.pipeline import finetuning as finetuning_cli
 from src.clustering.clustering_analyzer import ClusteringAnalyzer
+from src.models.backbone_factory import tv_models
 from src.models.clip_model import CLIPModel, CLIPProcessor
-from src.models.vision_model import models as tv_models
 from src.pipeline import (
     EmbeddingsPipeline,
     EmbeddingsPipelineError,
@@ -750,3 +750,119 @@ class TestPipelineCLIs:
 
         args = build_parser().parse_args(["--stage-local-dir", "/tmp/scratch"])
         assert args.stage_local_dir == "/tmp/scratch"
+
+    @pytest.mark.unit
+    def test_hybrid_and_joint_clip_pipeline_wiring(
+        self,
+        synthetic_dataset_df: pd.DataFrame,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """FineTuningPipeline wires hybrid models, diff LRs, and joint CLIP phases."""
+        monkeypatch.setattr(
+            tv_models,
+            "get_model",
+            lambda _name, weights=None: DummyVisionBackbone(feature_dim=8),
+        )
+        hybrid_cfg = {
+            "model_type": "hybrid",
+            "cnn_model_name": "tv:resnet18",
+            "transformer_model_name": "tv:vit_b_32",
+            "cnn_weights": "none",
+            "transformer_weights": "none",
+            "fusion_type": "gated",
+            "fusion_dim": 16,
+            "objective": "classification",
+            "finetune_criterion": "CrossEntropyLoss",
+            "cnn_lr": 1e-4,
+            "transformer_lr": 2e-5,
+            "fusion_lr": 5e-4,
+            "finetune_epochs": 1,
+            "warmup_epochs": 0,
+            "use_scheduler": False,
+            "use_early_stopping": False,
+            "use_amp": False,
+            "batch_size": 4,
+            "views": ["front"],
+            "min_images": 5,
+            "train_ratio": 0.5,
+            "val_ratio": 0.25,
+            "test_ratio": 0.25,
+            "device": "cpu",
+        }
+        pipe_h = FineTuningPipeline(
+            hybrid_cfg, synthetic_dataset_df, experiment_name="hyb_test"
+        )
+        pipe_h.create_dataset()
+        pipe_h.create_model()
+        assert pipe_h.results["model_info"]["fusion_type"] == "gated"
+        hist_h = pipe_h.run_finetuning()
+        assert len(hist_h["train_loss"]) == 1
+
+        # Missing hybrid branch name fails cleanly.
+        bad_h = FineTuningPipeline(
+            {
+                "model_type": "hybrid",
+                "objective": "classification",
+                "views": ["front"],
+                "min_images": 5,
+                "train_ratio": 0.5,
+                "val_ratio": 0.25,
+                "test_ratio": 0.25,
+                "batch_size": 4,
+            },
+            synthetic_dataset_df,
+            experiment_name="bad_h",
+        )
+        bad_h.create_dataset()
+        with pytest.raises(FineTuningPipelineError, match="cnn_model_name"):
+            bad_h.create_model()
+
+        # Joint CLIP phase with differential LRs and auxiliary metric loss.
+        monkeypatch.setattr(
+            CLIPModel,
+            "from_pretrained",
+            staticmethod(lambda _name, use_safetensors=True: DummyCLIPBackbone(dim=8)),
+        )
+        monkeypatch.setattr(
+            CLIPProcessor,
+            "from_pretrained",
+            staticmethod(lambda _name: DummyCLIPProcessor()),
+        )
+        clip_cfg = {
+            "model_type": "multimodal",
+            "model_name": "clip-vit-base-patch32",
+            "objective": "CLIP",
+            "multimodal_loss": "clip",
+            "auxiliary_metric_criterion": {"type": "ntxent", "temperature": 0.1},
+            "auxiliary_metric_weight": 0.1,
+            "use_amp": False,
+            "batch_size": 4,
+            "views": ["front"],
+            "min_images": 5,
+            "train_ratio": 0.5,
+            "val_ratio": 0.25,
+            "test_ratio": 0.25,
+            "device": "cpu",
+            "clip_finetuning_phases": {
+                "phase_joint": {
+                    "type": "joint",
+                    "vision_lr": 1e-5,
+                    "text_lr": 2e-5,
+                    "projection_lr": 5e-5,
+                    "temperature_lr": 1e-4,
+                    "epochs": 1,
+                    "warmup_steps": 0,
+                    "save_best": False,
+                    "num_vision_layers": 1,
+                    "num_text_layers": 1,
+                    "grad_accum_steps": 2,
+                }
+            },
+        }
+        pipe_c = FineTuningPipeline(
+            clip_cfg, synthetic_dataset_df, experiment_name="joint_test"
+        )
+        pipe_c.create_dataset()
+        pipe_c.create_model()
+        hist_c = pipe_c.run_finetuning()
+        assert "phase_joint" in hist_c

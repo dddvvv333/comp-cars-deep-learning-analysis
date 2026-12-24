@@ -26,9 +26,10 @@ from src.models import (
     create_metric_learning_loss,
     create_vision_model,
 )
+from src.models.backbone_factory import tv_models
 from src.models.base import setup_amp_scaler, validate_common_model_params
-from src.models.clip_model import CLIPModel, CLIPProcessor
-from src.models.vision_model import models as tv_models
+from src.models.clip_model import AutoModel, AutoProcessor, CLIPModel, CLIPProcessor
+from src.models.metric_learning_losses import SigLIPLoss
 from tests.conftest import DummyCLIPBackbone, DummyCLIPProcessor, DummyVisionBackbone
 
 
@@ -224,17 +225,13 @@ class TestMultiViewVisionModel:
                 "headless", synthetic_dataset_dict, device=torch.device("cpu")
             )
 
-        monkeypatch.setattr(
-            tv_models,
-            "get_model",
-            lambda n, weights: DummyVisionBackbone(feature_dim=8),
+        from src.models.backbone_factory import (
+            BackboneFactoryError,
+            _strip_torchvision_classifier,
         )
-        model_ok = create_vision_model(
-            "resnet18", synthetic_dataset_dict, device=torch.device("cpu")
-        )
-        model_ok.model = HeadlessBackbone()
-        with pytest.raises(VisionModelError, match="Could not replace"):
-            model_ok._replace_final_layer()
+
+        with pytest.raises(BackboneFactoryError, match="Could not determine"):
+            _strip_torchvision_classifier(HeadlessBackbone(), "headless")
 
     @pytest.mark.unit
     def test_validation_and_init_errors(
@@ -614,3 +611,120 @@ class TestResumableCheckpointingAndClipScheduler:
         enabled_fp16, scaler_fp16 = setup_amp_scaler(cuda, True, amp_dtype="float16")
         assert enabled_fp16 is True
         assert scaler_fp16 == "fake_scaler"
+
+
+class TestSigLIPAndJointMultimodal:
+    """Tests for v4.0 SigLIP loss, joint training, differential LRs, and modes."""
+
+    @pytest.mark.unit
+    def test_siglip_loss_standard_and_multi_positive(self) -> None:
+        """SigLIPLoss handles single-positive diagonal and multi-positive labels."""
+        logits = torch.randn(4, 4, requires_grad=True)
+        labels = torch.tensor([0, 0, 1, 1])
+
+        loss_std = SigLIPLoss(multi_positive=False)(logits, labels=labels)
+        loss_mp = SigLIPLoss(multi_positive=True)(logits, labels=labels)
+        assert loss_std.ndim == 0 and torch.isfinite(loss_std)
+        assert loss_mp.ndim == 0 and torch.isfinite(loss_mp)
+        assert not torch.isclose(loss_std, loss_mp)
+        loss_mp.backward()
+        assert logits.grad is not None
+
+        factory_loss = create_metric_learning_loss("siglip", multi_positive=True)
+        assert isinstance(factory_loss, SigLIPLoss)
+        assert factory_loss.multi_positive is True
+
+    @pytest.mark.unit
+    def test_joint_unfreeze_differential_lrs_and_embedding_modes(
+        self,
+        synthetic_dataset_dict: dict[str, Any],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Supports SigLIP loading, joint unfreeze, diff LRs, and embedding modes."""
+
+        class _DummySigLIP(DummyCLIPBackbone):
+            def __init__(self, dim: int = 8) -> None:
+                super().__init__(dim=dim)
+                self.logit_scale = nn.Parameter(torch.tensor(0.5))
+                self.logit_bias = nn.Parameter(torch.tensor(-1.0))
+
+        monkeypatch.setattr(
+            AutoModel,
+            "from_pretrained",
+            staticmethod(lambda _name, use_safetensors=True: _DummySigLIP(dim=8)),
+        )
+        monkeypatch.setattr(
+            AutoProcessor,
+            "from_pretrained",
+            staticmethod(lambda _name: DummyCLIPProcessor()),
+        )
+        model = create_clip_model(
+            model_name="siglip-base-patch16-224",
+            dataset_dict=synthetic_dataset_dict,
+            device=torch.device("cpu"),
+            multi_positive=True,
+            embedding_mode="image_only",
+        )
+        assert model.family == "siglip"
+        assert model.loss_type == "siglip"
+        assert isinstance(model.contrastive_criterion, SigLIPLoss)
+
+        # Joint unfreeze keeps both branches and learnable temperature/bias trainable.
+        model.unfreeze_joint(num_vision_layers=1, num_text_layers=1)
+        assert model.model.logit_scale.requires_grad is True
+        assert model.model.logit_bias.requires_grad is True
+        groups = model.get_parameter_groups(
+            vision_lr=1e-5,
+            text_lr=2e-5,
+            projection_lr=5e-5,
+            temperature_lr=1e-4,
+            weight_decay=0.01,
+        )
+        lrs = {g["lr"] for g in groups}
+        assert 1e-4 in lrs
+
+        # Train with gradient accumulation + auxiliary metric loss + epoch callback.
+        seen_epochs: list[int] = []
+        aux_loss = create_metric_learning_loss("ntxent", temperature=0.1)
+        opt = torch.optim.AdamW(groups)
+        history = model.finetune(
+            optimizer=opt,
+            epochs=1,
+            warmup_steps=1,
+            use_amp=False,
+            save_best=False,
+            save_latest=False,
+            grad_accum_steps=2,
+            auxiliary_metric_criterion=aux_loss,
+            auxiliary_metric_weight=0.2,
+            epoch_callback=lambda ep, _m: seen_epochs.append(ep),
+        )
+        assert len(history["train_loss"]) == 1
+        assert seen_epochs == [0]
+
+        # Test all embedding extraction modes.
+        for mode, expected_dim in (
+            ("joint", 16),
+            ("image_only", 8),
+            ("text_only", 8),
+            ("mean", 8),
+        ):
+            model.embedding_mode = mode
+            emb = model.extract_val_embeddings()
+            assert emb.shape[1] == expected_dim
+
+        # Joint phase via finetune_phase works and invalid phase fails.
+        hist_joint = model.finetune_phase(
+            phase="joint",
+            optimizer=opt,
+            epochs=1,
+            warmup_steps=0,
+            use_amp=False,
+            save_best=False,
+            num_vision_layers=1,
+            num_text_layers=1,
+            grad_accum_steps=2,
+        )
+        assert len(hist_joint["train_loss"]) == 1
+        with pytest.raises(ValueError, match="Unsupported phase"):
+            model.finetune_phase(phase="bad", optimizer=opt)

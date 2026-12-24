@@ -22,20 +22,29 @@ from .defaults import (
     DEFAULT_CLUSTERING_METHODS,
     DEFAULT_CLUSTERING_TRIALS,
     DEFAULT_DYNAMIC_TRAIN_PAIRING,
+    DEFAULT_EMBEDDING_MODE,
     DEFAULT_EVALUATE_TEST,
     DEFAULT_EXTRACT_TEST_EMBEDDINGS,
     DEFAULT_FINETUNE_CRITERION,
     DEFAULT_FINETUNE_EPOCHS,
     DEFAULT_FINETUNE_OPTIMIZER_TYPE,
+    DEFAULT_FUSION_DIM,
+    DEFAULT_FUSION_TYPE,
     DEFAULT_GENERATE_VISUALIZATIONS,
+    DEFAULT_GRAD_ACCUM_STEPS,
     DEFAULT_GRADIENT_CLIP_VALUE,
     DEFAULT_GRAYSCALE,
     DEFAULT_HEAD_LR,
     DEFAULT_K,
+    DEFAULT_LORA_ALPHA,
+    DEFAULT_LORA_DROPOUT,
+    DEFAULT_LORA_R,
     DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ,
     DEFAULT_MIN_IMAGES,
+    DEFAULT_MLFLOW_EXPERIMENT_NAME,
     DEFAULT_MODEL_NAME,
     DEFAULT_MODEL_TYPE,
+    DEFAULT_MULTIMODAL_LOSS,
     DEFAULT_N_CLUSTERS_TO_VISUALIZE,
     DEFAULT_N_JOBS,
     DEFAULT_NUM_WORKERS,
@@ -74,7 +83,15 @@ __all__ = [
 ]
 
 _VALID_OBJECTIVES: frozenset[str] = frozenset(
-    {"classification", "metric_learning", "CLIP", "clip"}
+    {
+        "classification",
+        "metric_learning",
+        "CLIP",
+        "clip",
+        "SIGLIP",
+        "siglip",
+        "multimodal",
+    }
 )
 _VALID_AMP_DTYPES: frozenset[str] = frozenset({"float16", "bfloat16", "auto"})
 _VALID_REDUCER_METHODS: frozenset[str] = frozenset({"pca", "umap", "tsne"})
@@ -82,6 +99,15 @@ _VALID_CLUSTERING_METHODS: frozenset[str] = frozenset(
     {"dbscan", "hdbscan", "optics", "agglomerative"}
 )
 _VALID_SPLIT_STRATEGIES: frozenset[str] = frozenset({"stratified", "global"})
+_VALID_FUSION_TYPES: frozenset[str] = frozenset(
+    {"concat_proj", "gated", "cross_attention"}
+)
+_VALID_POOLING: frozenset[str] = frozenset({"cls", "mean_patch", "cls_mean"})
+_VALID_LORA_BACKENDS: frozenset[str] = frozenset({"native", "peft"})
+_VALID_MULTIMODAL_LOSSES: frozenset[str] = frozenset({"auto", "clip", "siglip"})
+_VALID_EMBEDDING_MODES: frozenset[str] = frozenset(
+    {"joint", "image_only", "text_only", "mean"}
+)
 
 
 def _annotation_to_json_type(annotation: Any) -> dict[str, Any]:
@@ -227,7 +253,39 @@ class TrainingConfig:
     use_amp: bool = DEFAULT_USE_AMP
     amp_dtype: str = "float16"
     compile_model: bool = False
+    pooling: str = "cls"
+    # Dual-branch hybrid settings
+    cnn_model_name: str | None = None
+    transformer_model_name: str | None = None
+    cnn_weights: str | None = DEFAULT_WEIGHTS
+    transformer_weights: str | None = DEFAULT_WEIGHTS
+    fusion_type: str = DEFAULT_FUSION_TYPE
+    fusion_dim: int = DEFAULT_FUSION_DIM
+    fusion_dropout: float = 0.1
+    freeze_cnn: bool = False
+    freeze_transformer: bool = False
+    cnn_lr: float | None = None
+    transformer_lr: float | None = None
+    fusion_lr: float | None = None
+    # LoRA / PEFT settings
+    use_lora: bool = False
+    lora_r: int = DEFAULT_LORA_R
+    lora_alpha: float = DEFAULT_LORA_ALPHA
+    lora_dropout: float = DEFAULT_LORA_DROPOUT
+    lora_target_modules: list[str] | None = None
+    lora_backend: str = "native"
+    # Multimodal (CLIP / SigLIP) settings
     clip_finetuning_phases: dict[str, Any] | None = None
+    multimodal_loss: str = DEFAULT_MULTIMODAL_LOSS
+    multi_positive: bool = False
+    embedding_mode: str = DEFAULT_EMBEDDING_MODE
+    use_learnable_temperature: bool = True
+    grad_accum_steps: int = DEFAULT_GRAD_ACCUM_STEPS
+    auxiliary_metric_criterion: str | dict[str, Any] | None = None
+    auxiliary_metric_weight: float = 0.0
+    # Tracking & paths
+    mlflow_tracking_uri: str | None = None
+    mlflow_experiment_name: str = DEFAULT_MLFLOW_EXPERIMENT_NAME
     data_root: str | None = None
     checkpoint_dir: str | None = None
     resume_from: str | None = None
@@ -267,6 +325,39 @@ class TrainingConfig:
                 f"Unsupported amp_dtype '{self.amp_dtype}'. "
                 f"Expected one of {sorted(_VALID_AMP_DTYPES)}."
             )
+        if self.fusion_type not in _VALID_FUSION_TYPES:
+            raise ConfigError(
+                f"Unsupported fusion_type '{self.fusion_type}'. "
+                f"Expected one of {sorted(_VALID_FUSION_TYPES)}."
+            )
+        if self.fusion_dim <= 0:
+            raise ConfigError("fusion_dim must be > 0.")
+        if self.pooling not in _VALID_POOLING:
+            raise ConfigError(
+                f"Unsupported pooling '{self.pooling}'. "
+                f"Expected one of {sorted(_VALID_POOLING)}."
+            )
+        if self.lora_backend not in _VALID_LORA_BACKENDS:
+            raise ConfigError(
+                f"Unsupported lora_backend '{self.lora_backend}'. "
+                f"Expected one of {sorted(_VALID_LORA_BACKENDS)}."
+            )
+        if self.lora_r < 1:
+            raise ConfigError("lora_r must be >= 1.")
+        if self.multimodal_loss not in _VALID_MULTIMODAL_LOSSES:
+            raise ConfigError(
+                f"Unsupported multimodal_loss '{self.multimodal_loss}'. "
+                f"Expected one of {sorted(_VALID_MULTIMODAL_LOSSES)}."
+            )
+        if self.embedding_mode not in _VALID_EMBEDDING_MODES:
+            raise ConfigError(
+                f"Unsupported embedding_mode '{self.embedding_mode}'. "
+                f"Expected one of {sorted(_VALID_EMBEDDING_MODES)}."
+            )
+        if self.grad_accum_steps < 1:
+            raise ConfigError("grad_accum_steps must be >= 1.")
+        if self.auxiliary_metric_weight < 0:
+            raise ConfigError("auxiliary_metric_weight must be >= 0.")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -293,6 +384,13 @@ class TrainingConfig:
         props["finetune_epochs"]["minimum"] = 1
         props["objective"]["enum"] = sorted(_VALID_OBJECTIVES)
         props["amp_dtype"]["enum"] = sorted(_VALID_AMP_DTYPES)
+        props["fusion_type"]["enum"] = sorted(_VALID_FUSION_TYPES)
+        props["pooling"]["enum"] = sorted(_VALID_POOLING)
+        props["lora_backend"]["enum"] = sorted(_VALID_LORA_BACKENDS)
+        props["multimodal_loss"]["enum"] = sorted(_VALID_MULTIMODAL_LOSSES)
+        props["embedding_mode"]["enum"] = sorted(_VALID_EMBEDDING_MODES)
+        props["grad_accum_steps"]["minimum"] = 1
+        props["lora_r"]["minimum"] = 1
         return schema
 
     def to_dict(self) -> dict[str, Any]:
@@ -330,6 +428,8 @@ class ClusteringConfig:
     n_clusters_to_visualize: int = DEFAULT_N_CLUSTERS_TO_VISUALIZE
     max_classes_per_cluster_viz: int = DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ
     evaluate_test: bool = DEFAULT_EVALUATE_TEST
+    mlflow_tracking_uri: str | None = None
+    mlflow_experiment_name: str = DEFAULT_MLFLOW_EXPERIMENT_NAME
     extra: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:

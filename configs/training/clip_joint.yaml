@@ -1,0 +1,58 @@
+# Joint vision+text CLIP fine-tuning with differential learning rates
+
+views: ["front", "rear"]
+class_granularity: "model+year"
+min_images: 8
+train_ratio: 0.7
+val_ratio: 0.15
+test_ratio: 0.15
+split_strategy: "stratified"
+dynamic_train_pairing: true
+extract_test_embeddings: true
+seed: 333
+image_size: [224, 224]
+grayscale: false
+use_bbox: true
+augment: true
+include_oneshot_in_test: true
+oneshot_ratio: 1.0
+description_include: "full"
+
+model_type: "multimodal"
+model_name: "clip-vit-base-patch32"
+objective: "CLIP"
+multimodal_loss: "clip"
+multi_positive: false
+embedding_mode: "joint"
+use_learnable_temperature: true
+grad_accum_steps: 4
+
+sampling_strategy: "standard"
+batch_size: 64
+num_workers: 2
+pin_memory: true
+device: "cuda"
+
+finetune_optimizer_type: "AdamW"
+finetune_optimizer_weight_decay: 5.0e-2
+use_amp: true
+amp_dtype: "auto"
+
+clip_finetuning_phases:
+  phase_1_joint:
+    type: "joint"
+    vision_lr: 1.0e-5
+    text_lr: 5.0e-6
+    projection_lr: 5.0e-5
+    temperature_lr: 1.0e-4
+    epochs: 30
+    early_stopping:
+      patience: 8
+    save_best: true
+    warmup_steps: 100
+    num_vision_layers: 12
+    num_text_layers: 9
+    train_logit_scale: true
+    grad_accum_steps: 4
+
+mlflow_experiment_name: "compcars"

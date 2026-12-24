@@ -14,7 +14,7 @@ from PIL import Image
 from scripts.pipeline import embeddings as embeddings_cli
 from scripts.pipeline import finetuning as finetuning_cli
 from src.data.dataframe_maker import DataFrameMaker
-from src.models.vision_model import models as tv_models
+from src.models.backbone_factory import tv_models
 from tests.conftest import DummyVisionBackbone
 
 

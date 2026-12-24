@@ -93,7 +93,9 @@ class TestRepositoryConfigs:
     def test_training_yaml_files_valid(self, yaml_path: Path) -> None:
         """All ``configs/training/*.yaml`` pass Stage 1 validation."""
         cfg = load_training_config(yaml_path)
-        assert "model_name" in cfg
+        assert "model_name" in cfg or (
+            "cnn_model_name" in cfg and "transformer_model_name" in cfg
+        )
         assert "objective" in cfg
         assert not (set(cfg) & CLUSTERING_ONLY_KEYS)
         assert not (set(cfg) & DEPRECATED_CONFIG_KEYS)
@@ -145,7 +147,11 @@ class TestConfigSchemasAndOverrides:
         """All checked-in training YAMLs pass ``TrainingConfig`` validation."""
         raw = load_training_config(yaml_path)
         schema = config_pkg.TrainingConfig.from_dict(raw)
-        assert schema.to_dict()["model_name"] == raw["model_name"]
+        if "model_name" in raw:
+            assert schema.to_dict()["model_name"] == raw["model_name"]
+        else:
+            assert schema.cnn_model_name == raw["cnn_model_name"]
+            assert schema.transformer_model_name == raw["transformer_model_name"]
 
     @pytest.mark.unit
     def test_clustering_schema_accepts_repo_yaml(self) -> None:
@@ -210,3 +216,23 @@ class TestConfigSchemasAndOverrides:
         assert "evaluate_test" in c_schema["properties"]
         with pytest.raises(config_pkg.ConfigError, match="split_strategy"):
             config_pkg.TrainingConfig(split_strategy="random")
+
+        # v4.0 Phase 1 validation
+        with pytest.raises(config_pkg.ConfigError, match="fusion_type"):
+            config_pkg.TrainingConfig(fusion_type="invalid")
+        with pytest.raises(config_pkg.ConfigError, match="fusion_dim"):
+            config_pkg.TrainingConfig(fusion_dim=0)
+        with pytest.raises(config_pkg.ConfigError, match="pooling"):
+            config_pkg.TrainingConfig(pooling="max")
+        with pytest.raises(config_pkg.ConfigError, match="lora_backend"):
+            config_pkg.TrainingConfig(lora_backend="qlora")
+        with pytest.raises(config_pkg.ConfigError, match="lora_r"):
+            config_pkg.TrainingConfig(lora_r=0)
+        with pytest.raises(config_pkg.ConfigError, match="multimodal_loss"):
+            config_pkg.TrainingConfig(multimodal_loss="infonce")
+        with pytest.raises(config_pkg.ConfigError, match="embedding_mode"):
+            config_pkg.TrainingConfig(embedding_mode="invalid")
+        with pytest.raises(config_pkg.ConfigError, match="grad_accum_steps"):
+            config_pkg.TrainingConfig(grad_accum_steps=0)
+        with pytest.raises(config_pkg.ConfigError, match="auxiliary_metric_weight"):
+            config_pkg.TrainingConfig(auxiliary_metric_weight=-0.5)

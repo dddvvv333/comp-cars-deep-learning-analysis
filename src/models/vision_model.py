@@ -9,14 +9,13 @@ from __future__ import annotations
 
 import signal
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as functional
-import torchvision.models as models
 from pytorch_metric_learning.distances import CosineSimilarity, LpDistance
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import DataLoader
@@ -32,12 +31,12 @@ from src.config.defaults import (
     DEFAULT_WARMUP_EPOCHS,
     DEFAULT_WEIGHTS,
     DEFAULT_WEIGHTS_FILENAME,
-    MODEL_CONFIGS,
-    SUPPORTED_MODEL_ATTRIBUTES,
 )
 from src.utils.logging import get_logger, log_metrics
 
+from .backbone_factory import BackboneResult, build_vision_backbone
 from .base import resolve_amp_dtype, setup_amp_scaler, validate_common_model_params
+from .lora import inject_lora
 
 __all__ = [
     "MultiViewVisionModel",
@@ -112,12 +111,21 @@ class MultiViewVisionModel(nn.Module):
         batch_size: int = DEFAULT_BATCH_SIZE,
         num_workers: int = DEFAULT_NUM_WORKERS,
         pin_memory: bool = DEFAULT_PIN_MEMORY,
+        pooling: str = "cls",
+        use_lora: bool = False,
+        lora_r: int = 8,
+        lora_alpha: float = 16.0,
+        lora_dropout: float = 0.05,
+        lora_target_modules: Sequence[str] | None = None,
+        lora_backend: str = "native",
+        backbone_override: BackboneResult | None = None,
     ) -> None:
         """Initialize the multi-view vision model.
 
         Args:
             name: Descriptive model name.
-            model_name: Torchvision model identifier.
+            model_name: Vision backbone identifier (supports ``tv:``, ``hf:``,
+                ``timm:`` prefixes, HF aliases, or bare torchvision names).
             weights: Pretrained weights identifier.
             device: Compute device.
             objective: ``'classification'`` or ``'metric_learning'``.
@@ -125,6 +133,14 @@ class MultiViewVisionModel(nn.Module):
             batch_size: Batch size.
             num_workers: Number of DataLoader workers.
             pin_memory: Whether to pin memory in DataLoaders.
+            pooling: Pooling strategy for HuggingFace ViT/DINOv2 backbones.
+            use_lora: Whether to inject LoRA adapters into the backbone.
+            lora_r: LoRA bottleneck rank.
+            lora_alpha: LoRA scaling factor.
+            lora_dropout: LoRA dropout probability.
+            lora_target_modules: Optional target linear layer names for LoRA.
+            lora_backend: ``'native'`` or ``'peft'``.
+            backbone_override: Optional pre-built :class:`BackboneResult`.
 
         Raises:
             VisionModelError: On initialization errors.
@@ -147,10 +163,28 @@ class MultiViewVisionModel(nn.Module):
         self.batch_size = batch_size
         self.num_workers = num_workers
         self.pin_memory = pin_memory
+        self.pooling = pooling
+        self.use_lora = bool(use_lora)
 
-        self.model = self._initialize_base_model()
-        self.embedding_dim = self._extract_embedding_dimension()
-        self._replace_final_layer()
+        if backbone_override is not None:
+            backbone_res = backbone_override
+        else:
+            backbone_res = self._initialize_backbone()
+
+        self.provider = backbone_res.provider
+        self.model: nn.Module = backbone_res.module
+        self.embedding_dim = backbone_res.embedding_dim
+
+        self.lora_stats: dict[str, int] | None = None
+        if self.use_lora:
+            self.lora_stats = inject_lora(
+                self.model,
+                target_modules=lora_target_modules,
+                r=lora_r,
+                alpha=lora_alpha,
+                dropout=lora_dropout,
+                backend=lora_backend,
+            )
 
         if self.objective == "classification":
             self.head_layer: nn.Module = self._create_classification_layer()
@@ -166,7 +200,10 @@ class MultiViewVisionModel(nn.Module):
         self.head_layer.to(self.device)
 
         logger.info(f"Initialized {self.__class__.__name__}: {self.name}")
-        logger.info(f"Base model: {self.model_name} with weights: {self.weights}")
+        logger.info(
+            f"Base model: {self.model_name} (provider={self.provider}) "
+            f"with weights: {self.weights}"
+        )
         logger.info(
             f"Objective: {self.objective} | Embedding dim: {self.embedding_dim} | "
             f"Training classes: {self.dataset.get_num_classes_for_training()} | "
@@ -204,85 +241,25 @@ class MultiViewVisionModel(nn.Module):
             allow_none_device=False,
         )
 
-    def _initialize_base_model(self) -> nn.Module:
-        """Initialize the torchvision backbone.
+    def _initialize_backbone(self) -> BackboneResult:
+        """Build the vision backbone via the unified backbone factory.
 
         Returns:
-            Initialized backbone module.
+            Standardized :class:`BackboneResult`.
 
         Raises:
             VisionModelError: If loading the backbone fails.
         """
         try:
-            model: nn.Module = models.get_model(self.model_name, weights=self.weights)
-            logger.info(f"Base model loaded: {self.model_name}")
-            return model
+            return build_vision_backbone(
+                self.model_name,
+                weights=self.weights,
+                pooling=self.pooling,
+            )
         except Exception as exc:
             raise VisionModelError(
                 f"Failed to initialize model '{self.model_name}': {exc}"
             ) from exc
-
-    def _extract_embedding_dimension(self) -> int:
-        """Determine the backbone's embedding dimensionality.
-
-        Returns:
-            Embedding dimensionality.
-
-        Raises:
-            VisionModelError: If the dimension cannot be determined.
-        """
-        for model_family, config in MODEL_CONFIGS.items():
-            if model_family in self.model_name.lower() and hasattr(
-                self.model, config["feature_attr"]
-            ):
-                layer = getattr(self.model, config["feature_attr"])
-                if hasattr(layer, config["feature_key"]):
-                    return int(getattr(layer, config["feature_key"]))
-                if hasattr(layer, "head") and hasattr(
-                    layer.head, config["feature_key"]
-                ):
-                    return int(getattr(layer.head, config["feature_key"]))
-
-        for attr_name in SUPPORTED_MODEL_ATTRIBUTES:
-            if hasattr(self.model, attr_name):
-                layer = getattr(self.model, attr_name)
-                if hasattr(layer, "in_features"):
-                    return int(layer.in_features)
-                if hasattr(layer, "head") and hasattr(layer.head, "in_features"):
-                    return int(layer.head.in_features)
-                if isinstance(layer, nn.Sequential) and len(layer) > 0:
-                    last_layer = layer[-1]
-                    if hasattr(last_layer, "in_features"):
-                        in_features: Any = last_layer.in_features
-                        return int(in_features)
-
-        raise VisionModelError(
-            f"Could not determine embedding dimension for '{self.model_name}'. "
-            "Consider adding an entry to MODEL_CONFIGS."
-        )
-
-    def _replace_final_layer(self) -> None:
-        """Replace the backbone's final classification layer with an Identity.
-
-        Raises:
-            VisionModelError: If the final layer cannot be replaced.
-        """
-        final_layer = nn.Identity()
-        for config in MODEL_CONFIGS.values():
-            if hasattr(self.model, config["feature_attr"]):
-                setattr(self.model, config["feature_attr"], final_layer)
-                logger.debug("Final layer replaced (model-specific config)")
-                return
-
-        for attr_name in SUPPORTED_MODEL_ATTRIBUTES:
-            if hasattr(self.model, attr_name):
-                setattr(self.model, attr_name, final_layer)
-                logger.debug("Final layer replaced (generic attribute search)")
-                return
-
-        raise VisionModelError(
-            f"Could not replace the final layer for '{self.model_name}'"
-        )
 
     def _create_classification_layer(self) -> nn.Module:
         """Create the linear classification head.
@@ -397,6 +374,7 @@ class MultiViewVisionModel(nn.Module):
         resume_from: str | Path | None = None,
         save_latest: bool = True,
         amp_dtype: str = "float16",
+        epoch_callback: Callable[[int, dict[str, float]], None] | None = None,
     ) -> dict[str, list[Any]]:
         """Fine-tune the vision model.
 
@@ -418,6 +396,8 @@ class MultiViewVisionModel(nn.Module):
             resume_from: Optional path to a resumable checkpoint file.
             save_latest: Whether to write ``latest_checkpoint.pth`` each epoch.
             amp_dtype: Autocast dtype (``'float16'``, ``'bfloat16'``, or ``'auto'``).
+            epoch_callback: Optional callback invoked after each epoch with
+                ``(epoch_index, epoch_metrics)`` (e.g., for Optuna pruning).
 
         Returns:
             Dictionary containing per-epoch training and validation history.
@@ -574,6 +554,8 @@ class MultiViewVisionModel(nn.Module):
                     prefix=f"Epoch {epoch + 1}/{epochs}",
                     logger=logger,
                 )
+                if epoch_callback is not None:
+                    epoch_callback(epoch, epoch_metrics)
 
                 if val_loss < best_val_loss:
                     best_val_loss = val_loss
@@ -1124,7 +1106,7 @@ class MultiViewVisionModel(nn.Module):
             embeddings: torch.Tensor = self.model(images_reshaped)
 
         embeddings = embeddings.view(batch_size, num_views, -1).mean(dim=1)
-        normalized: torch.Tensor = embeddings / embeddings.norm(dim=1, keepdim=True)
+        normalized: torch.Tensor = functional.normalize(embeddings, p=2, dim=1)
         return normalized
 
     def get_model_info(self) -> dict[str, Any]:
@@ -1136,7 +1118,9 @@ class MultiViewVisionModel(nn.Module):
         return {
             "name": self.name,
             "model_name": self.model_name,
+            "provider": self.provider,
             "weights": self.weights,
+            "use_lora": self.use_lora,
             "device": str(self.device),
             "batch_size": self.batch_size,
             "embedding_dim": self.embedding_dim,

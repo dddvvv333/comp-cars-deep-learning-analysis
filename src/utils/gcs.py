@@ -163,7 +163,7 @@ def _sync_from_gcs_python(
     delete_unmatched: bool = False,
 ) -> list[str]:
     """Download a GCS prefix using the optional ``google-cloud-storage`` SDK."""
-    from google.cloud import storage  # type: ignore[import-not-found]
+    from google.cloud import storage
 
     bucket_name, prefix = parse_gcs_uri(gcs_uri)
     client = storage.Client()

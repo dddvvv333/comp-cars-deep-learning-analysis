@@ -78,7 +78,7 @@ class EmbeddingIndex:
         self.backend: str = "numpy"
         if backend in ("auto", "faiss"):
             try:
-                import faiss  # type: ignore[import-not-found]
+                import faiss
 
                 idx = faiss.IndexFlatIP(int(self.embeddings.shape[1]))
                 idx.add(np.ascontiguousarray(self.embeddings, dtype=np.float32))

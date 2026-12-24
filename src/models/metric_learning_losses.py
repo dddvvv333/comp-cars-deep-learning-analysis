@@ -28,6 +28,7 @@ __all__ = [
     "ContrastiveLossWrapper",
     "MultiSimilarityLossWrapper",
     "NTXentLossWrapper",
+    "SigLIPLoss",
     "TripletLossWrapper",
     "create_metric_learning_loss",
 ]
@@ -315,6 +316,57 @@ class CLIPLoss(nn.Module):
         return (loss_i2t + loss_t2i) / 2.0
 
 
+class SigLIPLoss(nn.Module):
+    """Pairwise sigmoid image-text contrastive loss (Zhai et al., SigLIP).
+
+    Supports optional ``multi_positive`` masking so pairs sharing the same
+    vehicle class label inside a batch are treated as positives (``+1``)
+    instead of false negatives (``-1``).
+    """
+
+    def __init__(self, multi_positive: bool = False) -> None:
+        """Initialize SigLIP pairwise sigmoid contrastive loss.
+
+        Args:
+            multi_positive: When ``True`` and ``labels`` are provided to
+                :meth:`forward`, mark all same-class pairs as positives.
+        """
+        super().__init__()
+        self.multi_positive = bool(multi_positive)
+
+    def forward(
+        self,
+        logits_per_image: torch.Tensor,
+        labels: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Compute pairwise sigmoid contrastive loss.
+
+        Args:
+            logits_per_image: Pairwise scaled+biased similarity matrix of shape
+                ``[batch_size, batch_size]``.
+            labels: Optional class label tensor of shape ``[batch_size]`` used
+                when ``multi_positive=True``.
+
+        Returns:
+            Scalar SigLIP loss.
+        """
+        batch_size = logits_per_image.shape[0]
+        if self.multi_positive and labels is not None:
+            pos_mask = labels.unsqueeze(1) == labels.unsqueeze(0)
+            targets = torch.where(
+                pos_mask,
+                torch.ones_like(logits_per_image),
+                -torch.ones_like(logits_per_image),
+            )
+        else:
+            targets = -torch.ones_like(logits_per_image)
+            eye = torch.eye(
+                batch_size, device=logits_per_image.device, dtype=logits_per_image.dtype
+            )
+            targets = targets + 2.0 * eye
+        return -functional.logsigmoid(targets * logits_per_image).sum(dim=1).mean()
+
+
 def create_metric_learning_loss(
     loss_type: str,
     num_classes: int | None = None,
@@ -377,7 +429,10 @@ def create_metric_learning_loss(
     if loss_type_lower in ("clip", "cliploss"):
         return CLIPLoss()
 
+    if loss_type_lower in ("siglip", "sigliploss"):
+        return SigLIPLoss(multi_positive=bool(kwargs.get("multi_positive", False)))
+
     raise ValueError(
         f"Unsupported loss type: '{loss_type}'. Choose from: 'triplet', "
-        "'contrastive', 'arcface', 'ntxent', 'multisimilarity', 'clip'"
+        "'contrastive', 'arcface', 'ntxent', 'multisimilarity', 'clip', 'siglip'"
     )

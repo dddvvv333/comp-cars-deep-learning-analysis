@@ -1,0 +1,59 @@
+# DINOv2-Small (ViT-S/14, ~22M params) with Metric Learning
+
+views: ["front", "rear"]
+class_granularity: "model+year"
+min_images: 8
+train_ratio: 0.7
+val_ratio: 0.15
+test_ratio: 0.15
+split_strategy: "stratified"
+dynamic_train_pairing: true
+extract_test_embeddings: true
+seed: 333
+image_size: [224, 224]
+grayscale: false
+use_bbox: true
+augment: true
+include_oneshot_in_test: true
+oneshot_ratio: 1.0
+
+model_type: "vision"
+model_name: "dinov2-small"
+weights: "DEFAULT"
+pooling: "cls_mean"
+objective: "metric_learning"
+
+use_lora: false
+lora_r: 8
+lora_alpha: 16.0
+lora_dropout: 0.05
+lora_backend: "native"
+
+sampling_strategy: "pk"
+batch_size: 64
+p_classes: 16
+k_samples: 4
+num_workers: 2
+pin_memory: true
+device: "cuda"
+
+finetune_epochs: 40
+finetune_criterion:
+  type: "multisimilarity"
+  alpha: 2.0
+  beta: 50.0
+  base: 0.5
+finetune_optimizer_type: "AdamW"
+finetune_backbone_lr: 3.0e-5
+finetune_head_lr: 5.0e-4
+finetune_optimizer_weight_decay: 5.0e-2
+use_scheduler: true
+scheduler_type: "cosine_warmup"
+warmup_epochs: 5
+use_early_stopping: true
+patience: 10
+gradient_clip_value: 1.0
+
+use_amp: true
+amp_dtype: "auto"
+mlflow_experiment_name: "compcars"
