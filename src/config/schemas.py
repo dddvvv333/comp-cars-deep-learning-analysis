@@ -23,6 +23,7 @@ from .defaults import (
     DEFAULT_CLUSTERING_TRIALS,
     DEFAULT_DYNAMIC_TRAIN_PAIRING,
     DEFAULT_EMBEDDING_MODE,
+    DEFAULT_EVAL_PROMPT_PRESET,
     DEFAULT_EVALUATE_TEST,
     DEFAULT_EXTRACT_TEST_EMBEDDINGS,
     DEFAULT_FINETUNE_CRITERION,
@@ -53,6 +54,7 @@ from .defaults import (
     DEFAULT_P,
     DEFAULT_PATIENCE,
     DEFAULT_PIN_MEMORY,
+    DEFAULT_PROMPT_DROPOUT_PROB,
     DEFAULT_REDUCER_BATCH_SIZE,
     DEFAULT_REDUCER_METHODS,
     DEFAULT_REDUCER_TRIALS,
@@ -61,6 +63,7 @@ from .defaults import (
     DEFAULT_SEED,
     DEFAULT_SPLIT_STRATEGY,
     DEFAULT_TEST_RATIO,
+    DEFAULT_TRAIN_PROMPT_PRESET,
     DEFAULT_TRAIN_RATIO,
     DEFAULT_USE_AMP,
     DEFAULT_USE_AUGMENT,
@@ -107,6 +110,18 @@ _VALID_LORA_BACKENDS: frozenset[str] = frozenset({"native", "peft"})
 _VALID_MULTIMODAL_LOSSES: frozenset[str] = frozenset({"auto", "clip", "siglip"})
 _VALID_EMBEDDING_MODES: frozenset[str] = frozenset(
     {"joint", "image_only", "text_only", "mean"}
+)
+_VALID_PROMPT_PRESETS: frozenset[str] = frozenset(
+    {
+        "minimal",
+        "standard",
+        "standard_partial",
+        "rich_origin",
+        "rich_attributes",
+        "natural_descriptive",
+        "ensemble",
+        "generic",
+    }
 )
 
 
@@ -283,6 +298,12 @@ class TrainingConfig:
     grad_accum_steps: int = DEFAULT_GRAD_ACCUM_STEPS
     auxiliary_metric_criterion: str | dict[str, Any] | None = None
     auxiliary_metric_weight: float = 0.0
+    # Prompt engineering settings
+    train_prompt_preset: str = DEFAULT_TRAIN_PROMPT_PRESET
+    eval_prompt_preset: str = DEFAULT_EVAL_PROMPT_PRESET
+    prompt_dropout_prob: float = DEFAULT_PROMPT_DROPOUT_PROB
+    custom_prompt_template: str | None = None
+    origin_map_path: str | None = None
     # Tracking & paths
     mlflow_tracking_uri: str | None = None
     mlflow_experiment_name: str = DEFAULT_MLFLOW_EXPERIMENT_NAME
@@ -358,6 +379,18 @@ class TrainingConfig:
             raise ConfigError("grad_accum_steps must be >= 1.")
         if self.auxiliary_metric_weight < 0:
             raise ConfigError("auxiliary_metric_weight must be >= 0.")
+        if self.train_prompt_preset not in _VALID_PROMPT_PRESETS:
+            raise ConfigError(
+                f"Unsupported train_prompt_preset '{self.train_prompt_preset}'. "
+                f"Expected one of {sorted(_VALID_PROMPT_PRESETS)}."
+            )
+        if self.eval_prompt_preset not in _VALID_PROMPT_PRESETS:
+            raise ConfigError(
+                f"Unsupported eval_prompt_preset '{self.eval_prompt_preset}'. "
+                f"Expected one of {sorted(_VALID_PROMPT_PRESETS)}."
+            )
+        if not (0.0 <= self.prompt_dropout_prob <= 1.0):
+            raise ConfigError("prompt_dropout_prob must be in [0, 1].")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -428,6 +461,7 @@ class ClusteringConfig:
     n_clusters_to_visualize: int = DEFAULT_N_CLUSTERS_TO_VISUALIZE
     max_classes_per_cluster_viz: int = DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ
     evaluate_test: bool = DEFAULT_EVALUATE_TEST
+    search_spaces: dict[str, Any] | None = None
     mlflow_tracking_uri: str | None = None
     mlflow_experiment_name: str = DEFAULT_MLFLOW_EXPERIMENT_NAME
     extra: dict[str, Any] = field(default_factory=dict)

@@ -1,0 +1,90 @@
+study_name: "hpo_hybrid_cnn_vit_metric_learning"
+stage: "stage1"
+direction: "maximize"
+objective_metric: "composite_recall"
+n_trials: 25
+pruner:
+  type: "median"
+  n_startup_trials: 5
+  n_warmup_steps: 5
+mlflow_experiment_name: "compcars_hpo"
+
+base_config:
+  views: ["front", "rear"]
+  class_granularity: "model+year"
+  min_images: 8
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+  split_strategy: "stratified"
+  dynamic_train_pairing: true
+  extract_test_embeddings: true
+  seed: 333
+  image_size: [224, 224]
+  grayscale: false
+  use_bbox: true
+  augment: true
+  model_type: "hybrid"
+  cnn_model_name: "tv:convnext_tiny"
+  transformer_model_name: "dinov2-small"
+  cnn_weights: "DEFAULT"
+  transformer_weights: "DEFAULT"
+  pooling: "cls"
+  fusion_type: "gated"
+  fusion_dim: 512
+  objective: "metric_learning"
+  sampling_strategy: "pk"
+  batch_size: 48
+  p_classes: 12
+  k_samples: 4
+  num_workers: 2
+  pin_memory: true
+  device: "cuda"
+  finetune_epochs: 30
+  finetune_optimizer_type: "AdamW"
+  use_scheduler: true
+  scheduler_type: "cosine_warmup"
+  warmup_epochs: 3
+  use_early_stopping: true
+  patience: 7
+  use_amp: true
+  amp_dtype: "auto"
+
+search_space:
+  fusion_type:
+    type: "categorical"
+    choices: ["concat_proj", "gated", "cross_attention"]
+  fusion_dim:
+    type: "categorical"
+    choices: [256, 512, 768]
+  fusion_dropout:
+    type: "float"
+    low: 0.0
+    high: 0.3
+  cnn_lr:
+    type: "logfloat"
+    low: 1.0e-5
+    high: 3.0e-4
+  transformer_lr:
+    type: "logfloat"
+    low: 5.0e-6
+    high: 1.0e-4
+  fusion_lr:
+    type: "logfloat"
+    low: 1.0e-4
+    high: 2.0e-3
+  finetune_criterion.type:
+    type: "categorical"
+    choices: ["multisimilarity", "ntxent", "contrastive", "triplet", "arcface"]
+  finetune_criterion.margin:
+    type: "float"
+    low: 0.1
+    high: 1.2
+    when:
+      finetune_criterion.type: ["triplet", "contrastive", "arcface"]
+  finetune_criterion.temperature:
+    type: "logfloat"
+    low: 0.03
+    high: 0.2
+    when:
+      finetune_criterion.type: "ntxent"

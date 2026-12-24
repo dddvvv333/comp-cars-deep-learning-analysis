@@ -28,6 +28,7 @@ from src.config.defaults import (
     DEFAULT_CLASS_GRANULARITY,
     DEFAULT_DESCRIPTION_INCLUDE,
     DEFAULT_DYNAMIC_TRAIN_PAIRING,
+    DEFAULT_EVAL_PROMPT_PRESET,
     DEFAULT_K,
     DEFAULT_MIN_IMAGES,
     DEFAULT_MODEL_TYPE,
@@ -35,9 +36,11 @@ from src.config.defaults import (
     DEFAULT_ONESHOT,
     DEFAULT_ONESHOT_RATIO,
     DEFAULT_P,
+    DEFAULT_PROMPT_DROPOUT_PROB,
     DEFAULT_SEED,
     DEFAULT_SPLIT_STRATEGY,
     DEFAULT_TEST_RATIO,
+    DEFAULT_TRAIN_PROMPT_PRESET,
     DEFAULT_TRAIN_RATIO,
     DEFAULT_TRANSFORM,
     DEFAULT_VAL_RATIO,
@@ -53,6 +56,7 @@ from src.utils.reproducibility import (
     make_torch_generator,
 )
 
+from .prompt_engineering import PromptBuilder, load_origin_map
 from .transforms import TransformConfig, create_standard_transform
 
 __all__ = [
@@ -117,6 +121,11 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         data_root: str | Path | None = None,
         split_strategy: str = DEFAULT_SPLIT_STRATEGY,
         dynamic_train_pairing: bool = DEFAULT_DYNAMIC_TRAIN_PAIRING,
+        train_prompt_preset: str = DEFAULT_TRAIN_PROMPT_PRESET,
+        eval_prompt_preset: str = DEFAULT_EVAL_PROMPT_PRESET,
+        prompt_dropout_prob: float = DEFAULT_PROMPT_DROPOUT_PROB,
+        custom_prompt_template: str | None = None,
+        origin_map_path: str | Path | None = None,
     ) -> None:
         """Initialize the vehicle dataset with percentage-based splits.
 
@@ -141,6 +150,11 @@ class CarDataset(Dataset[dict[str, Any] | None]):
                 ``'global'`` (legacy global shuffle split).
             dynamic_train_pairing: Whether to re-pair 1-to-1 views within each
                 class at the start of every training epoch.
+            train_prompt_preset: Prompt preset used for training descriptions.
+            eval_prompt_preset: Prompt preset used for val/test descriptions.
+            prompt_dropout_prob: Optional training attribute dropout probability.
+            custom_prompt_template: Optional format string overriding train preset.
+            origin_map_path: Optional YAML/JSON make-to-origin override path.
 
         Raises:
             CarDatasetError: On configuration or data errors.
@@ -179,6 +193,18 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             )
         self.split_strategy = split_strategy
         self.dynamic_train_pairing = bool(dynamic_train_pairing)
+        self.train_prompt_preset = train_prompt_preset
+        self.eval_prompt_preset = eval_prompt_preset
+        self.prompt_dropout_prob = float(prompt_dropout_prob)
+        self.prompt_builder = PromptBuilder(
+            train_preset=train_prompt_preset,
+            eval_preset=eval_prompt_preset,
+            description_include=description_include,
+            prompt_dropout_prob=prompt_dropout_prob,
+            custom_template=custom_prompt_template,
+            origin_map=load_origin_map(origin_map_path) if origin_map_path else None,
+            seed=seed,
+        )
         self._train_view_pools: dict[Any, dict[str, list[str]]] = {}
         self._train_class_order: list[Any] = []
         self._train_epoch: torch.Tensor = torch.tensor(0, dtype=torch.int64)
@@ -434,19 +460,26 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         types_iter = self.df["type"] if has_type else [""] * len(self.df)
         has_bbox = "bbox" in self.df.columns
         bbox_iter: Any = self.df["bbox"] if has_bbox else [None] * len(self.df)
+        attr_cols = [
+            c
+            for c in ("door_number", "seat_number", "displacement", "maximum_speed")
+            if c in self.df.columns
+        ]
         self._image_metadata: dict[str, dict[str, Any]] = {}
         self._class_view_paths: dict[Any, dict[str, list[str]]] = {}
         views_set = set(self.views)
 
-        for make, car_type, model, year, view, path, bbox in zip(
-            self.df["make"],
-            types_iter,
-            self.df["model"],
-            self.df["released_year"],
-            self.df["viewpoint"],
-            self.df["image_path"],
-            bbox_iter,
-            strict=True,
+        for row_idx, (make, car_type, model, year, view, path, bbox) in enumerate(
+            zip(
+                self.df["make"],
+                types_iter,
+                self.df["model"],
+                self.df["released_year"],
+                self.df["viewpoint"],
+                self.df["image_path"],
+                bbox_iter,
+                strict=True,
+            )
         ):
             if path not in self._image_metadata:
                 if isinstance(bbox, (list, tuple)):
@@ -455,7 +488,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
                     clean_bbox = None
                 else:
                     clean_bbox = bbox
-                self._image_metadata[path] = {
+                meta_entry: dict[str, Any] = {
                     "make": make,
                     "type": car_type,
                     "model": model,
@@ -463,6 +496,9 @@ class CarDataset(Dataset[dict[str, Any] | None]):
                     "viewpoint": view,
                     "bbox": clean_bbox,
                 }
+                for col in attr_cols:
+                    meta_entry[col] = self.df[col].iloc[row_idx]
+                self._image_metadata[path] = meta_entry
             if view in views_set:
                 key: Any = (
                     (model, year) if self.class_granularity == "model+year" else model
@@ -496,33 +532,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         except Exception as exc:
             raise CarDatasetError(f"Error retrieving image information: {exc}") from exc
 
-        make = str(rows[0]["make"]).strip()
-        type_str = str(rows[0].get("type", "")).strip()
-        model = str(rows[0]["model"]).strip()
-        year = str(rows[0]["released_year"]).strip()
         viewpoints = [str(row["viewpoint"]) for row in rows]
-
-        if len(viewpoints) == 1:
-            view_prefix = f"The {viewpoints[0]} view image of a"
-        else:
-            viewpoint_text = " and ".join(viewpoints)
-            view_prefix = f"The {viewpoint_text} view images of a"
-
-        type_suffix = f" type {type_str}" if type_str else ""
-
-        if self.current_split in ("val", "test", "oneshot"):
-            return f"{view_prefix} {make} vehicle{type_suffix}."
-
-        if self.current_split == "train":
-            if self.description_include == "full":
-                return f"{view_prefix} {make} {model} vehicle from {year}{type_suffix}."
-            if self.description_include == "model":
-                return f"{view_prefix} {make} {model} vehicle{type_suffix}."
-            if self.description_include == "make":
-                return f"{view_prefix} {make} vehicle{type_suffix}."
-            return f"{view_prefix} vehicle{type_suffix}."
-
-        raise ValueError(f"Invalid split: {self.current_split}")
+        return self.prompt_builder.build(
+            rows[0], viewpoints, split=str(self.current_split)
+        )
 
     @staticmethod
     def _split_list_by_ratios(

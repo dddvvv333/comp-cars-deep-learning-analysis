@@ -90,6 +90,7 @@ Repository = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis.git"
 [project.scripts]
 compcars-train = "scripts.pipeline.finetuning:main"
 compcars-cluster = "scripts.pipeline.embeddings:main"
+compcars-hpo = "scripts.pipeline.hpo:main"
 compcars-vertex = "scripts.cloud.submit_vertex_job:main"
 compcars-pipeline = "scripts.cloud.submit_vertex_pipeline:main"
 compcars-report = "src.reporting.cli:main"

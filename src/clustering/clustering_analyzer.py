@@ -98,6 +98,7 @@ class ClusteringAnalyzer:
         n_jobs: int = DEFAULT_N_JOBS,
         optuna_n_jobs: int = 1,
         optuna_storage: str | None = None,
+        search_spaces: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         """Initialize the clustering analyzer.
 
@@ -111,6 +112,7 @@ class ClusteringAnalyzer:
             optuna_n_jobs: Parallel Optuna trial workers (default: ``1``).
             optuna_storage: Optional Optuna RDB storage URL (e.g., SQLite) for
                 resumable sweeps.
+            search_spaces: Optional per-method declarative YAML search spaces.
         """
         if available_methods is None:
             available_methods = list(DEFAULT_CLUSTERING_METHODS)
@@ -123,6 +125,9 @@ class ClusteringAnalyzer:
         self.n_jobs = n_jobs if n_jobs != -1 else max(1, mp.cpu_count() - 1)
         self.optuna_n_jobs = max(1, int(optuna_n_jobs))
         self.optuna_storage = optuna_storage
+        self.search_spaces: dict[str, dict[str, Any]] = (
+            dict(search_spaces) if search_spaces else {}
+        )
         self.n_true_clusters = len(np.unique(self.true_labels))
 
         self.results: dict[str, np.ndarray] = {}
@@ -253,8 +258,23 @@ class ClusteringAnalyzer:
 
         def objective(trial: Any) -> float:
             try:
-                if method == "dbscan":
-                    params: dict[str, Any] = {
+                if method in self.search_spaces:
+                    from src.hpo.search_space import sample_search_space
+
+                    n_samples = len(self.embeddings)
+                    bounds: dict[str, tuple[float | int, float | int]] = {
+                        "min_samples": (1, max(2, n_samples - 1)),
+                        "min_cluster_size": (2, max(2, n_samples - 1)),
+                    }
+                    params: dict[str, Any] = sample_search_space(
+                        trial,
+                        self.search_spaces[method],
+                        bounds_override=bounds,
+                    )
+                    if method == "agglomerative" and "distance_threshold" in params:
+                        params["n_clusters"] = None
+                elif method == "dbscan":
+                    params = {
                         "eps": trial.suggest_float("eps", *param_ranges["eps"]),
                         "min_samples": trial.suggest_int(
                             "min_samples", *param_ranges["min_samples"]

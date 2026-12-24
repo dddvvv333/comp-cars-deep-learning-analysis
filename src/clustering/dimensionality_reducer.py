@@ -63,6 +63,7 @@ class DimensionalityReducer:
         batch_size: int = DEFAULT_REDUCER_BATCH_SIZE,
         optuna_n_jobs: int = 1,
         optuna_storage: str | None = None,
+        search_spaces: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         """Initialize the dimensionality reducer.
 
@@ -78,6 +79,7 @@ class DimensionalityReducer:
             optuna_n_jobs: Parallel Optuna trial workers (default: ``1``).
             optuna_storage: Optional Optuna RDB storage URL (e.g., SQLite) for
                 resumable sweeps.
+            search_spaces: Optional per-method declarative YAML search spaces.
         """
         if available_methods is None:
             available_methods = list(DEFAULT_REDUCER_METHODS)
@@ -95,6 +97,9 @@ class DimensionalityReducer:
         self.n_jobs = n_jobs if n_jobs != -1 else max(1, mp.cpu_count() - 1)
         self.optuna_n_jobs = max(1, int(optuna_n_jobs))
         self.optuna_storage = optuna_storage
+        self.search_spaces: dict[str, dict[str, Any]] = (
+            dict(search_spaces) if search_spaces else {}
+        )
 
         self.results: dict[str, np.ndarray] = {}
         self.scores: dict[str, float] = {}
@@ -196,9 +201,24 @@ class DimensionalityReducer:
 
         def objective(trial: Any) -> float:
             try:
-                if method == "pca":
+                if method in self.search_spaces:
+                    from src.hpo.search_space import sample_search_space
+
+                    n_samples, n_features = self.embeddings.shape
+                    max_comp = max(2, min(n_features - 1, n_samples - 1))
+                    bounds: dict[str, tuple[float | int, float | int]] = {
+                        "n_components": (2, max_comp),
+                        "perplexity": (2, max(2, (n_samples - 1) // 2)),
+                        "n_neighbors": (2, max(2, n_samples - 1)),
+                    }
+                    params: dict[str, Any] = sample_search_space(
+                        trial,
+                        self.search_spaces[method],
+                        bounds_override=bounds,
+                    )
+                elif method == "pca":
                     pca_ranges = self._get_pca_params_range()
-                    params: dict[str, Any] = {
+                    params = {
                         "n_components": trial.suggest_int(
                             "n_components", *pca_ranges["n_components"]
                         )

@@ -741,7 +741,22 @@ class MetricLogger:
         try:
             import mlflow
 
+            if not self.mlflow_nested and mlflow.active_run() is not None:
+                with contextlib.suppress(Exception):
+                    mlflow.end_run()
             mlflow.set_tracking_uri(self.mlflow_tracking_uri)
+            if self.mlflow_tracking_uri.startswith("sqlite:///"):
+                db_path = Path(self.mlflow_tracking_uri.removeprefix("sqlite:///"))
+                existing_exp = mlflow.get_experiment_by_name(
+                    self.mlflow_experiment_name
+                )
+                if existing_exp is None:
+                    artifact_dir = (db_path.parent / "mlartifacts").resolve()
+                    artifact_dir.mkdir(parents=True, exist_ok=True)
+                    mlflow.create_experiment(
+                        self.mlflow_experiment_name,
+                        artifact_location=artifact_dir.as_uri(),
+                    )
             mlflow.set_experiment(self.mlflow_experiment_name)
             run_name = self.mlflow_run_name or get_log_context().get("experiment")
             self._mlflow_run = mlflow.start_run(

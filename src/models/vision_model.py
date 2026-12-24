@@ -642,6 +642,8 @@ class MultiViewVisionModel(nn.Module):
             return history
 
         except Exception as exc:
+            if type(exc).__name__ == "TrialPruned":
+                raise
             raise VisionModelError(f"Fine-tuning failed: {exc}") from exc
         finally:
             if installed_sigterm:

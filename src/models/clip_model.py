@@ -866,6 +866,8 @@ class MultiViewCLIPModel(nn.Module):
             return history
 
         except Exception as exc:
+            if type(exc).__name__ == "TrialPruned":
+                raise
             raise CLIPModelError(f"Fine-tuning failed: {exc}") from exc
         finally:
             if installed_sigterm:
@@ -1046,6 +1048,7 @@ class MultiViewCLIPModel(nn.Module):
         num_text_layers: int = -1,
         train_logit_scale: bool = True,
         grad_accum_steps: int = 1,
+        epoch_callback: Callable[[int, dict[str, float]], None] | None = None,
     ) -> dict[str, list[float]]:
         """Run fine-tuning for a named freezing phase.
 
@@ -1063,6 +1066,8 @@ class MultiViewCLIPModel(nn.Module):
             train_logit_scale: Whether to unfreeze learnable temperature/bias
                 when ``phase`` is ``'joint'`` or ``'both'``.
             grad_accum_steps: Micro-batches accumulated per optimizer step.
+            epoch_callback: Optional callback invoked after each epoch with
+                ``(epoch_index, metrics_dict)`` (e.g., for Optuna pruning).
 
         Returns:
             Dictionary with per-epoch training history.
@@ -1101,7 +1106,49 @@ class MultiViewCLIPModel(nn.Module):
             checkpoint_dir=checkpoint_dir,
             use_amp=use_amp,
             grad_accum_steps=grad_accum_steps,
+            epoch_callback=epoch_callback,
         )
+
+    def encode_text_ensemble(
+        self,
+        class_metadata_list: Sequence[dict[str, Any]],
+        templates: Sequence[str] | None = None,
+    ) -> torch.Tensor:
+        """Encode zero-shot class prototypes by averaging multiple text templates.
+
+        Args:
+            class_metadata_list: Sequence of metadata dicts (e.g., ``make``,
+                ``model``, ``year``, ``type``, ``origin``) per target class.
+            templates: Optional sequence of format strings. Defaults to a
+                diverse automotive photography template bank.
+
+        Returns:
+            L2-normalized class prototype tensor of shape ``[C, D]``.
+        """
+        from src.data.prompt_engineering import DEFAULT_ENSEMBLE_TEMPLATES
+
+        tpl_list = list(templates) if templates else list(DEFAULT_ENSEMBLE_TEMPLATES)
+        self.model.eval()
+        prototypes: list[torch.Tensor] = []
+        with torch.no_grad():
+            for meta in class_metadata_list:
+                safe_meta = {
+                    "view": str(meta.get("view", "front")),
+                    "make": str(meta.get("make", "")).strip(),
+                    "model": str(meta.get("model", "")).strip(),
+                    "year": str(
+                        meta.get("year", meta.get("released_year", ""))
+                    ).strip(),
+                    "type": str(meta.get("type", "vehicle")).strip() or "vehicle",
+                    "origin": str(meta.get("origin", "")).strip(),
+                }
+                prompts = [
+                    " ".join(tpl.format(**safe_meta).split()) for tpl in tpl_list
+                ]
+                emb = self.extract_text_embeddings(prompts)
+                proto = functional.normalize(emb.mean(dim=0, keepdim=True), p=2, dim=1)
+                prototypes.append(proto.cpu())
+        return torch.cat(prototypes, dim=0)
 
     def _calculate_recall_metrics(
         self,

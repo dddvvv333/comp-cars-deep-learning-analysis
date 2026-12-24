@@ -492,6 +492,10 @@ class EmbeddingsPipeline:
 
         optuna_n_jobs = int(self.config.get("optuna_n_jobs", 1))
         optuna_storage = self.config.get("optuna_storage")
+        raw_spaces = self.config.get("search_spaces")
+        search_spaces: dict[str, dict[str, Any]] | None = (
+            raw_spaces if isinstance(raw_spaces, dict) else None
+        )
 
         reducer = DimensionalityReducer(
             embeddings=embeddings,
@@ -512,6 +516,7 @@ class EmbeddingsPipeline:
             ),
             optuna_n_jobs=optuna_n_jobs,
             optuna_storage=optuna_storage,
+            search_spaces=search_spaces,
         )
         reduction_arrays = reducer.reduce_all()
         best_method, best_embeddings = reducer.get_best_result()
@@ -537,6 +542,7 @@ class EmbeddingsPipeline:
             n_jobs=n_jobs,
             optuna_n_jobs=optuna_n_jobs,
             optuna_storage=optuna_storage,
+            search_spaces=search_spaces,
         )
         clustering_results = clustering.cluster_all()
         if not clustering_results:
@@ -998,6 +1004,31 @@ class EmbeddingsPipeline:
         self._save_phase_visualizations(
             self.finetuned_visualizer, experiment_dir, "finetuned"
         )
+
+        best_cfg: dict[str, Any] = {}
+        for phase_key in ("baseline_analysis", "finetuned_analysis"):
+            phase_data = self.results.get(phase_key)
+            if isinstance(phase_data, dict):
+                best_cfg[phase_key] = {
+                    "best_reduction_method": phase_data.get("reduction", {}).get(
+                        "best_method"
+                    ),
+                    "best_reduction_params": phase_data.get("reduction", {}).get(
+                        "best_params", {}
+                    ),
+                    "best_clustering_method": phase_data.get("clustering", {}).get(
+                        "best_method"
+                    ),
+                    "best_clustering_params": phase_data.get("clustering", {}).get(
+                        "best_params", {}
+                    ),
+                }
+        if best_cfg:
+            import yaml
+
+            (experiment_dir / "best_clustering_config.yaml").write_text(
+                yaml.safe_dump(best_cfg, sort_keys=False), encoding="utf-8"
+            )
 
         logger.info(f"Results saved to directory: {experiment_dir}")
         return experiment_dir

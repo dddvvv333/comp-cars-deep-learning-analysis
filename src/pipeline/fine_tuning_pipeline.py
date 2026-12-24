@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +22,7 @@ from src.config.defaults import (
     DEFAULT_DESCRIPTION_INCLUDE,
     DEFAULT_DYNAMIC_TRAIN_PAIRING,
     DEFAULT_EMBEDDING_MODE,
+    DEFAULT_EVAL_PROMPT_PRESET,
     DEFAULT_EXTRACT_TEST_EMBEDDINGS,
     DEFAULT_FINETUNE_CRITERION,
     DEFAULT_FINETUNE_EPOCHS,
@@ -45,10 +46,12 @@ from src.config.defaults import (
     DEFAULT_P,
     DEFAULT_PATIENCE,
     DEFAULT_PIN_MEMORY,
+    DEFAULT_PROMPT_DROPOUT_PROB,
     DEFAULT_RESIZE,
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
     DEFAULT_SPLIT_STRATEGY,
+    DEFAULT_TRAIN_PROMPT_PRESET,
     DEFAULT_USE_AMP,
     DEFAULT_USE_AUGMENT,
     DEFAULT_USE_BBOX,
@@ -251,6 +254,17 @@ class FineTuningPipeline:
             dynamic_train_pairing=bool(
                 self.config.get("dynamic_train_pairing", DEFAULT_DYNAMIC_TRAIN_PAIRING)
             ),
+            train_prompt_preset=str(
+                self.config.get("train_prompt_preset", DEFAULT_TRAIN_PROMPT_PRESET)
+            ),
+            eval_prompt_preset=str(
+                self.config.get("eval_prompt_preset", DEFAULT_EVAL_PROMPT_PRESET)
+            ),
+            prompt_dropout_prob=float(
+                self.config.get("prompt_dropout_prob", DEFAULT_PROMPT_DROPOUT_PROB)
+            ),
+            custom_prompt_template=self.config.get("custom_prompt_template"),
+            origin_map_path=self.config.get("origin_map_path"),
         )
 
         logger.info(
@@ -477,12 +491,15 @@ class FineTuningPipeline:
         *,
         checkpoint_dir: str | Path | None = None,
         resume_from: str | Path | None = None,
+        epoch_callback: Callable[[int, dict[str, float]], None] | None = None,
     ) -> dict[str, Any]:
         """Run fine-tuning for the configured vision or CLIP model.
 
         Args:
             checkpoint_dir: Optional directory for resumable/best checkpoints.
             resume_from: Optional checkpoint path or ``'auto'`` to resume.
+            epoch_callback: Optional callback invoked after each epoch with
+                ``(epoch_index, metrics_dict)`` (e.g., for Optuna pruning).
 
         Returns:
             Training history dictionary.
@@ -509,10 +526,12 @@ class FineTuningPipeline:
             return self._run_vision_finetuning(
                 checkpoint_dir=resolved_ckpt_dir,
                 resume_from=resolved_resume,
+                epoch_callback=epoch_callback,
             )
         return self._run_clip_finetuning(
             checkpoint_dir=resolved_ckpt_dir,
             resume_from=resolved_resume,
+            epoch_callback=epoch_callback,
         )
 
     def _run_vision_finetuning(
@@ -520,6 +539,7 @@ class FineTuningPipeline:
         *,
         checkpoint_dir: Path | None = None,
         resume_from: Path | None = None,
+        epoch_callback: Callable[[int, dict[str, float]], None] | None = None,
     ) -> dict[str, Any]:
         """Execute fine-tuning for a vision model.
 
@@ -738,6 +758,7 @@ class FineTuningPipeline:
                 "gradient_clip_value", DEFAULT_GRADIENT_CLIP_VALUE
             ),
             resume_from=resume_from,
+            epoch_callback=epoch_callback,
         )
 
         self.results["finetuning"] = {
@@ -755,6 +776,7 @@ class FineTuningPipeline:
         *,
         checkpoint_dir: Path | None = None,
         resume_from: Path | None = None,
+        epoch_callback: Callable[[int, dict[str, float]], None] | None = None,
     ) -> dict[str, Any]:
         """Execute phased fine-tuning for a CLIP model.
 
@@ -885,6 +907,7 @@ class FineTuningPipeline:
                 grad_accum_steps=phase_grad_accum,
                 auxiliary_metric_criterion=aux_criterion,
                 auxiliary_metric_weight=aux_weight,
+                epoch_callback=epoch_callback,
             )
             logger.info(f"Phase {phase_name} complete")
 

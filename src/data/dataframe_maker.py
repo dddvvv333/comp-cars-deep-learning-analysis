@@ -23,7 +23,19 @@ from src.config.defaults import (
 )
 from src.utils.logging import get_logger
 
-__all__ = ["CompCarsDatasetError", "DataFrameMaker", "create_compcars_dataset"]
+__all__ = [
+    "VEHICLE_ATTRIBUTE_COLUMNS",
+    "CompCarsDatasetError",
+    "DataFrameMaker",
+    "create_compcars_dataset",
+]
+
+VEHICLE_ATTRIBUTE_COLUMNS: tuple[str, ...] = (
+    "door_number",
+    "seat_number",
+    "displacement",
+    "maximum_speed",
+)
 
 logger = get_logger(__name__)
 
@@ -261,6 +273,7 @@ class DataFrameMaker:
         columns_to_keep: list[str] | None = None,
         *,
         relative_paths: bool = False,
+        include_vehicle_attributes: bool = False,
     ) -> pd.DataFrame:
         """Build the full dataset by processing every image in the dataset tree.
 
@@ -269,6 +282,9 @@ class DataFrameMaker:
             columns_to_keep: Columns to retain in the final DataFrame.
             relative_paths: When ``True``, store ``image_path`` relative to
                 ``self.base_path``.
+            include_vehicle_attributes: When ``True``, retain available
+                CompCars ``attributes.txt`` columns (``door_number``,
+                ``seat_number``, ``displacement``, ``maximum_speed``).
 
         Returns:
             Processed DataFrame.
@@ -280,7 +296,7 @@ class DataFrameMaker:
             self._load_metadata()
 
         if columns_to_keep is None:
-            columns_to_keep = DEFAULT_COLUMNS_TO_KEEP
+            columns_to_keep = list(DEFAULT_COLUMNS_TO_KEEP)
 
         logger.info("Building dataset...")
 
@@ -298,7 +314,12 @@ class DataFrameMaker:
 
         self.dataset_df = pd.DataFrame(dataset_list)
         self._apply_mappings()
-        self.dataset_df = self.dataset_df[columns_to_keep]
+        final_cols = list(columns_to_keep)
+        if include_vehicle_attributes:
+            for attr_col in VEHICLE_ATTRIBUTE_COLUMNS:
+                if attr_col in self.dataset_df.columns and attr_col not in final_cols:
+                    final_cols.append(attr_col)
+        self.dataset_df = self.dataset_df[final_cols]
         self._log_dataset_stats()
 
         logger.info(f"Dataset built successfully with {len(self.dataset_df)} records")
@@ -415,6 +436,7 @@ def create_compcars_dataset(
     viewpoint_filter: set[int] | frozenset[int] = DEFAULT_VIEWPOINT_FILTER,
     *,
     relative_paths: bool = False,
+    include_vehicle_attributes: bool = False,
 ) -> pd.DataFrame:
     """Build and save a full CompCars CSV dataset in one call.
 
@@ -424,13 +446,17 @@ def create_compcars_dataset(
         viewpoint_filter: Viewpoint IDs to include.
         relative_paths: When ``True``, store ``image_path`` relative to
             ``base_path``.
+        include_vehicle_attributes: When ``True``, retain available CompCars
+            ``attributes.txt`` columns in the saved CSV.
 
     Returns:
         Processed DataFrame.
     """
     maker = DataFrameMaker(base_path)
     dataset = maker.build_dataset(
-        viewpoint_filter=viewpoint_filter, relative_paths=relative_paths
+        viewpoint_filter=viewpoint_filter,
+        relative_paths=relative_paths,
+        include_vehicle_attributes=include_vehicle_attributes,
     )
     maker.save_dataset(output_path)
     return dataset

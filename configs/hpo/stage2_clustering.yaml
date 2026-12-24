@@ -1,0 +1,122 @@
+study_name: "hpo_stage2_clustering"
+stage: "stage2"
+direction: "maximize"
+objective_metric: "composite_clustering_score"
+n_trials: 100
+mlflow_experiment_name: "compcars_stage2_hpo"
+
+base_config:
+  seed: 333
+  reducer_trials: 50
+  reducer_methods: ["pca", "umap", "tsne"]
+  use_incremental: true
+  reducer_batch_size: 1000
+  clustering_trials: 200
+  clustering_methods: ["dbscan", "hdbscan", "optics", "agglomerative"]
+  n_jobs: -1
+  optuna_n_jobs: 1
+  generate_visualizations: true
+  n_clusters_to_visualize: 3
+  max_classes_per_cluster_viz: 8
+  evaluate_test: true
+
+search_space:
+  pca:
+    n_components:
+      type: "int"
+      low: 8
+      high: 256
+  umap:
+    n_components:
+      type: "int"
+      low: 2
+      high: 50
+    n_neighbors:
+      type: "int"
+      low: 5
+      high: 150
+    min_dist:
+      type: "float"
+      low: 0.0
+      high: 0.6
+    metric:
+      type: "categorical"
+      choices: ["euclidean", "cosine", "manhattan"]
+    learning_rate:
+      type: "float"
+      low: 0.1
+      high: 2.0
+    n_epochs:
+      type: "int"
+      low: 200
+      high: 1000
+    negative_sample_rate:
+      type: "int"
+      low: 2
+      high: 15
+  tsne:
+    n_components:
+      type: "categorical"
+      choices: [2, 3]
+    perplexity:
+      type: "int"
+      low: 5
+      high: 150
+    learning_rate:
+      type: "logfloat"
+      low: 10.0
+      high: 1000.0
+    max_iter:
+      type: "int"
+      low: 500
+      high: 2500
+    early_exaggeration:
+      type: "float"
+      low: 4.0
+      high: 36.0
+  dbscan:
+    eps:
+      type: "float"
+      low: 0.05
+      high: 5.0
+    min_samples:
+      type: "int"
+      low: 2
+      high: 30
+  hdbscan:
+    min_cluster_size:
+      type: "int"
+      low: 2
+      high: 30
+    min_samples:
+      type: "int"
+      low: 1
+      high: 15
+    cluster_selection_epsilon:
+      type: "float"
+      low: 0.0
+      high: 1.0
+    cluster_selection_method:
+      type: "categorical"
+      choices: ["eom", "leaf"]
+  optics:
+    min_samples:
+      type: "int"
+      low: 2
+      high: 30
+    xi:
+      type: "float"
+      low: 0.005
+      high: 0.15
+    min_cluster_size:
+      type: "int"
+      low: 2
+      high: 50
+  agglomerative:
+    linkage:
+      type: "categorical"
+      choices: ["ward", "complete", "average", "single"]
+    distance_threshold:
+      type: "float"
+      low: 0.5
+      high: 50.0

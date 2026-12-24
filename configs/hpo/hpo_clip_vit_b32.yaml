@@ -1,0 +1,91 @@
+study_name: "hpo_clip_vit_b32_joint"
+stage: "stage1"
+direction: "maximize"
+objective_metric: "composite_recall"
+n_trials: 25
+pruner:
+  type: "median"
+  n_startup_trials: 5
+  n_warmup_steps: 4
+mlflow_experiment_name: "compcars_hpo"
+
+base_config:
+  views: ["front", "rear"]
+  class_granularity: "model+year"
+  min_images: 8
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+  split_strategy: "stratified"
+  dynamic_train_pairing: true
+  extract_test_embeddings: true
+  seed: 333
+  image_size: [224, 224]
+  grayscale: false
+  use_bbox: true
+  augment: true
+  description_include: "full"
+  train_prompt_preset: "standard"
+  eval_prompt_preset: "standard_partial"
+  model_type: "multimodal"
+  model_name: "clip-vit-base-patch32"
+  objective: "CLIP"
+  multimodal_loss: "clip"
+  multi_positive: false
+  embedding_mode: "joint"
+  use_learnable_temperature: true
+  grad_accum_steps: 4
+  sampling_strategy: "standard"
+  batch_size: 64
+  num_workers: 2
+  pin_memory: true
+  device: "cuda"
+  finetune_optimizer_type: "AdamW"
+  use_amp: true
+  amp_dtype: "auto"
+  clip_finetuning_phases:
+    phase_1_joint:
+      type: "joint"
+      vision_lr: 1.0e-5
+      text_lr: 5.0e-6
+      projection_lr: 5.0e-5
+      temperature_lr: 1.0e-4
+      epochs: 25
+      warmup_steps: 80
+      save_best: true
+      num_vision_layers: 12
+      num_text_layers: 9
+      train_logit_scale: true
+      grad_accum_steps: 4
+
+search_space:
+  multimodal_loss:
+    type: "categorical"
+    choices: ["clip", "siglip"]
+  multi_positive:
+    type: "categorical"
+    choices: [false, true]
+    when:
+      multimodal_loss: "siglip"
+  finetune_optimizer_weight_decay:
+    type: "logfloat"
+    low: 1.0e-3
+    high: 1.5e-1
+  clip_finetuning_phases.phase_1_joint.vision_lr:
+    type: "logfloat"
+    low: 1.0e-6
+    high: 5.0e-5
+  clip_finetuning_phases.phase_1_joint.text_lr:
+    type: "logfloat"
+    low: 1.0e-6
+    high: 5.0e-5
+  clip_finetuning_phases.phase_1_joint.projection_lr:
+    type: "logfloat"
+    low: 5.0e-6
+    high: 2.0e-4
+  clip_finetuning_phases.phase_1_joint.num_vision_layers:
+    type: "categorical"
+    choices: [3, 6, 9, 12]
+  clip_finetuning_phases.phase_1_joint.num_text_layers:
+    type: "categorical"
+    choices: [3, 6, 9, 12]
