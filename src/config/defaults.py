@@ -17,6 +17,7 @@ __all__ = [
     "DEFAULT_ARCFACE_MARGIN",
     "DEFAULT_ARCFACE_SCALE",
     "DEFAULT_AUGMENT",
+    "DEFAULT_AUGMENTATION_PROFILE",
     "DEFAULT_BACKBONE_LR",
     "DEFAULT_BATCH_SIZE",
     "DEFAULT_CLASS_GRANULARITY",
@@ -45,6 +46,7 @@ __all__ = [
     "DEFAULT_GRADIENT_CLIP_VALUE",
     "DEFAULT_GRAYSCALE",
     "DEFAULT_HEAD_LR",
+    "DEFAULT_INVARIANCE_LOSS_WEIGHT",
     "DEFAULT_K",
     "DEFAULT_LOG_FORMAT",
     "DEFAULT_LOG_LEVEL",
@@ -72,6 +74,11 @@ __all__ = [
     "DEFAULT_REDUCER_BATCH_SIZE",
     "DEFAULT_REDUCER_METHODS",
     "DEFAULT_REDUCER_TRIALS",
+    "DEFAULT_REID_CENTER_WEIGHT",
+    "DEFAULT_REID_ID_WEIGHT",
+    "DEFAULT_REID_LABEL_SMOOTHING",
+    "DEFAULT_REID_METRIC_WEIGHT",
+    "DEFAULT_REID_NUM_STRIPES",
     "DEFAULT_RESIZE",
     "DEFAULT_ROTATION_DEGREES",
     "DEFAULT_SCHEDULER_TYPE",
@@ -96,6 +103,7 @@ __all__ = [
     "DEFAULT_USE_AMP",
     "DEFAULT_USE_AUGMENT",
     "DEFAULT_USE_BBOX",
+    "DEFAULT_USE_BNNECK",
     "DEFAULT_USE_EARLY_STOPPING",
     "DEFAULT_USE_INCREMENTAL",
     "DEFAULT_USE_SCHEDULER",
@@ -171,7 +179,12 @@ CAR_TYPE_FILE: Final[str] = "car_type.mat"
 
 DEFAULT_VIEWS: Final[list[str]] = ["front"]
 DEFAULT_CLASS_GRANULARITY: Final[str] = "model+year"
-CLASS_GRANULARITY_OPTIONS: Final[set[str]] = {"model", "model+year"}
+CLASS_GRANULARITY_OPTIONS: Final[set[str]] = {
+    "make",
+    "model",
+    "model+year",
+    "vehicle_id",
+}
 DEFAULT_MIN_IMAGES: Final[int] = 5
 DEFAULT_TRAIN_RATIO: Final[float] = 0.7
 DEFAULT_VAL_RATIO: Final[float] = 0.2
@@ -303,6 +316,16 @@ DEFAULT_SSL_OUT_DIM: Final[int] = 1024
 DEFAULT_SSL_STUDENT_TEMP: Final[float] = 0.1
 DEFAULT_SSL_TEACHER_TEMP: Final[float] = 0.04
 DEFAULT_SSL_CENTER_MOMENTUM: Final[float] = 0.9
+
+# Vehicle Re-ID & detail-invariance defaults
+DEFAULT_AUGMENTATION_PROFILE: Final[str] = "standard"
+DEFAULT_INVARIANCE_LOSS_WEIGHT: Final[float] = 0.0
+DEFAULT_USE_BNNECK: Final[bool] = False
+DEFAULT_REID_NUM_STRIPES: Final[int] = 1
+DEFAULT_REID_ID_WEIGHT: Final[float] = 1.0
+DEFAULT_REID_METRIC_WEIGHT: Final[float] = 1.0
+DEFAULT_REID_CENTER_WEIGHT: Final[float] = 0.0
+DEFAULT_REID_LABEL_SMOOTHING: Final[float] = 0.1
 
 # Stage 2 (CPU) dimensionality reduction and clustering defaults
 DEFAULT_REDUCER_TRIALS: Final[int] = 50

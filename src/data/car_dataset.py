@@ -292,6 +292,11 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             raise ValueError(
                 f"class_granularity must be one of {CLASS_GRANULARITY_OPTIONS}"
             )
+        if class_granularity == "vehicle_id" and "vehicle_id" not in df.columns:
+            raise CarDatasetError(
+                "DataFrame must contain 'vehicle_id' column for "
+                "class_granularity='vehicle_id'"
+            )
 
         if min_images < 2:
             raise ValueError("min_images must be >= 2")
@@ -334,6 +339,16 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             return f"{model}_{year}"
         return str(class_key)
 
+    def _get_granularity_cols(self) -> list[str]:
+        """Return DataFrame column names defining the class key."""
+        if self.class_granularity == "model+year":
+            return ["model", "released_year"]
+        if self.class_granularity == "make":
+            return ["make"]
+        if self.class_granularity == "vehicle_id":
+            return ["vehicle_id"]
+        return ["model"]
+
     def _identify_classes(self) -> None:
         """Partition classes into regular and one-shot groups.
 
@@ -344,11 +359,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
             f"Identifying classes with granularity '{self.class_granularity}'..."
         )
 
-        group_cols = (
-            ["model", "released_year"]
-            if self.class_granularity == "model+year"
-            else ["model"]
-        )
+        group_cols = self._get_granularity_cols()
         group_cols_with_view = [*group_cols, "viewpoint"]
 
         counts = self.df.groupby(group_cols_with_view).size().unstack(fill_value=0)
@@ -435,6 +446,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
                     strict=True,
                 )
             )
+        elif self.class_granularity == "make":
+            df_filtered["class_key"] = df_filtered["make"]
+        elif self.class_granularity == "vehicle_id":
+            df_filtered["class_key"] = df_filtered["vehicle_id"]
         else:
             df_filtered["class_key"] = df_filtered["model"]
 
@@ -469,7 +484,10 @@ class CarDataset(Dataset[dict[str, Any] | None]):
         self._class_view_paths: dict[Any, dict[str, list[str]]] = {}
         views_set = set(self.views)
 
-        for row_idx, (make, car_type, model, year, view, path, bbox) in enumerate(
+        has_vid = "vehicle_id" in self.df.columns
+        vid_iter: Any = self.df["vehicle_id"] if has_vid else [None] * len(self.df)
+
+        for row_idx, (make, car_type, model, year, view, path, bbox, vid) in enumerate(
             zip(
                 self.df["make"],
                 types_iter,
@@ -478,6 +496,7 @@ class CarDataset(Dataset[dict[str, Any] | None]):
                 self.df["viewpoint"],
                 self.df["image_path"],
                 bbox_iter,
+                vid_iter,
                 strict=True,
             )
         ):
@@ -496,13 +515,20 @@ class CarDataset(Dataset[dict[str, Any] | None]):
                     "viewpoint": view,
                     "bbox": clean_bbox,
                 }
+                if has_vid:
+                    meta_entry["vehicle_id"] = vid
                 for col in attr_cols:
                     meta_entry[col] = self.df[col].iloc[row_idx]
                 self._image_metadata[path] = meta_entry
             if view in views_set:
-                key: Any = (
-                    (model, year) if self.class_granularity == "model+year" else model
-                )
+                if self.class_granularity == "model+year":
+                    key: Any = (model, year)
+                elif self.class_granularity == "make":
+                    key = make
+                elif self.class_granularity == "vehicle_id":
+                    key = vid
+                else:
+                    key = model
                 view_map = self._class_view_paths.setdefault(key, {})
                 view_map.setdefault(view, []).append(path)
 

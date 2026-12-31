@@ -15,6 +15,7 @@ from torchvision.transforms import v2
 
 from src.config.defaults import (
     DEFAULT_AUGMENT,
+    DEFAULT_AUGMENTATION_PROFILE,
     DEFAULT_COLOR_JITTER_BRIGHTNESS,
     DEFAULT_COLOR_JITTER_CONTRAST,
     DEFAULT_COLOR_JITTER_HUE,
@@ -32,7 +33,15 @@ from src.config.defaults import (
 )
 from src.utils.logging import get_logger
 
-__all__ = ["TransformConfig", "create_standard_transform"]
+__all__ = [
+    "AUGMENTATION_PROFILES",
+    "TransformConfig",
+    "create_standard_transform",
+]
+
+AUGMENTATION_PROFILES: frozenset[str] = frozenset(
+    {"standard", "detail_invariant", "reid_preserving"}
+)
 
 logger = get_logger(__name__)
 
@@ -55,6 +64,7 @@ class TransformConfig:
     normalize: bool = DEFAULT_NORMALIZE
     use_bbox: bool = DEFAULT_USE_BBOX
     augment: bool = DEFAULT_AUGMENT
+    augmentation_profile: str = DEFAULT_AUGMENTATION_PROFILE
     _cached_transform: v2.Compose | None = field(
         default=None, init=False, repr=False, compare=False
     )
@@ -87,6 +97,12 @@ class TransformConfig:
         if self.augment is not None and not isinstance(self.augment, bool):
             raise ValueError("augment must be a boolean")
 
+        if self.augmentation_profile not in AUGMENTATION_PROFILES:
+            raise ValueError(
+                f"Unsupported augmentation_profile '{self.augmentation_profile}'. "
+                f"Expected one of {sorted(AUGMENTATION_PROFILES)}."
+            )
+
     def _get_transforms(self) -> v2.Compose:
         """Build (or return cached) composed transform pipeline.
 
@@ -98,6 +114,7 @@ class TransformConfig:
             tuple(self.resize) if self.resize is not None else None,
             self.normalize,
             self.augment,
+            self.augmentation_profile,
         )
         if self._cached_transform is not None and self._cached_key == key:
             return self._cached_transform
@@ -111,59 +128,151 @@ class TransformConfig:
             transform_list.append(v2.Resize(self.resize))
 
         if self.augment:
-            transform_list.extend(
-                [
-                    v2.RandomHorizontalFlip(p=0.3),
+            if self.augmentation_profile == "detail_invariant":
+                transform_list.append(v2.RandomHorizontalFlip(p=0.5))
+                transform_list.append(
                     v2.RandomApply(
                         [
-                            v2.RandomRotation(
-                                degrees=DEFAULT_ROTATION_DEGREES,
-                                interpolation=v2.InterpolationMode.BILINEAR,
+                            v2.RandomPerspective(
+                                distortion_scale=0.15,
+                                p=1.0,
                             )
                         ],
                         p=0.3,
-                    ),
+                    )
+                )
+                transform_list.append(
                     v2.RandomApply(
                         [
                             v2.RandomAffine(
-                                degrees=0,
-                                translate=(0.03, 0.03),
-                                scale=(0.97, 1.03),
-                                shear=None,
+                                degrees=8,
+                                translate=(0.06, 0.06),
+                                scale=(0.9, 1.1),
                                 interpolation=v2.InterpolationMode.BILINEAR,
                             )
                         ],
-                        p=0.3,
-                    ),
+                        p=0.5,
+                    )
+                )
+                transform_list.append(
                     v2.RandomApply(
                         [
                             v2.ColorJitter(
-                                brightness=DEFAULT_COLOR_JITTER_BRIGHTNESS,
-                                contrast=DEFAULT_COLOR_JITTER_CONTRAST,
-                                saturation=DEFAULT_COLOR_JITTER_SATURATION,
-                                hue=DEFAULT_COLOR_JITTER_HUE,
+                                brightness=0.35,
+                                contrast=0.35,
+                                saturation=0.35,
+                                hue=0.1,
                             )
                         ],
-                        p=0.5,
-                    ),
+                        p=0.7,
+                    )
+                )
+                if not self.grayscale:
+                    transform_list.append(v2.RandomGrayscale(p=0.15))
+                transform_list.append(
                     v2.RandomApply(
-                        [v2.GaussianBlur(kernel_size=3, sigma=(0.1, 0.5))],
-                        p=0.3,
-                    ),
-                ]
-            )
+                        [v2.GaussianBlur(kernel_size=3, sigma=(0.1, 1.5))],
+                        p=0.4,
+                    )
+                )
+            elif self.augmentation_profile == "reid_preserving":
+                transform_list.extend(
+                    [
+                        v2.RandomHorizontalFlip(p=0.5),
+                        v2.RandomApply(
+                            [
+                                v2.ColorJitter(
+                                    brightness=0.1,
+                                    contrast=0.1,
+                                    saturation=0.0,
+                                    hue=0.0,
+                                )
+                            ],
+                            p=0.4,
+                        ),
+                    ]
+                )
+            else:
+                transform_list.extend(
+                    [
+                        v2.RandomHorizontalFlip(p=0.3),
+                        v2.RandomApply(
+                            [
+                                v2.RandomRotation(
+                                    degrees=DEFAULT_ROTATION_DEGREES,
+                                    interpolation=v2.InterpolationMode.BILINEAR,
+                                )
+                            ],
+                            p=0.3,
+                        ),
+                        v2.RandomApply(
+                            [
+                                v2.RandomAffine(
+                                    degrees=0,
+                                    translate=(0.03, 0.03),
+                                    scale=(0.97, 1.03),
+                                    shear=None,
+                                    interpolation=v2.InterpolationMode.BILINEAR,
+                                )
+                            ],
+                            p=0.3,
+                        ),
+                        v2.RandomApply(
+                            [
+                                v2.ColorJitter(
+                                    brightness=DEFAULT_COLOR_JITTER_BRIGHTNESS,
+                                    contrast=DEFAULT_COLOR_JITTER_CONTRAST,
+                                    saturation=DEFAULT_COLOR_JITTER_SATURATION,
+                                    hue=DEFAULT_COLOR_JITTER_HUE,
+                                )
+                            ],
+                            p=0.5,
+                        ),
+                        v2.RandomApply(
+                            [v2.GaussianBlur(kernel_size=3, sigma=(0.1, 0.5))],
+                            p=0.3,
+                        ),
+                    ]
+                )
 
         transform_list.extend([v2.ToImage(), v2.ToDtype(torch.float32, scale=True)])
 
         if self.augment:
-            transform_list.append(
-                v2.RandomErasing(
-                    p=DEFAULT_RANDOM_ERASING_P,
-                    scale=(0.02, 0.08),
-                    ratio=(0.5, 2.0),
-                    value="random",
+            if self.augmentation_profile == "detail_invariant":
+                transform_list.extend(
+                    [
+                        v2.RandomErasing(
+                            p=0.5,
+                            scale=(0.02, 0.15),
+                            ratio=(0.5, 2.0),
+                            value="random",
+                        ),
+                        v2.RandomErasing(
+                            p=0.3,
+                            scale=(0.02, 0.10),
+                            ratio=(0.5, 2.0),
+                            value=0,
+                        ),
+                    ]
                 )
-            )
+            elif self.augmentation_profile == "reid_preserving":
+                transform_list.append(
+                    v2.RandomErasing(
+                        p=0.15,
+                        scale=(0.02, 0.06),
+                        ratio=(0.5, 2.0),
+                        value="random",
+                    )
+                )
+            else:
+                transform_list.append(
+                    v2.RandomErasing(
+                        p=DEFAULT_RANDOM_ERASING_P,
+                        scale=(0.02, 0.08),
+                        ratio=(0.5, 2.0),
+                        value="random",
+                    )
+                )
 
         if self.normalize:
             if self.grayscale:
@@ -324,6 +433,7 @@ def create_standard_transform(
     grayscale: bool = DEFAULT_GRAYSCALE,
     use_bbox: bool = DEFAULT_USE_BBOX,
     augment: bool = DEFAULT_AUGMENT,
+    augmentation_profile: str = DEFAULT_AUGMENTATION_PROFILE,
 ) -> TransformConfig:
     """Create a standard ``TransformConfig`` with sensible defaults.
 
@@ -332,6 +442,8 @@ def create_standard_transform(
         grayscale: Whether to convert images to grayscale.
         use_bbox: Whether to enable bounding-box cropping.
         augment: Whether to apply training augmentation.
+        augmentation_profile: Augmentation regime (``'standard'``,
+            ``'detail_invariant'``, or ``'reid_preserving'``).
 
     Returns:
         Configured ``TransformConfig`` instance.
@@ -342,4 +454,5 @@ def create_standard_transform(
         normalize=True,
         use_bbox=use_bbox,
         augment=augment,
+        augmentation_profile=augmentation_profile,
     )

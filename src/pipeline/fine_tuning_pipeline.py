@@ -15,6 +15,7 @@ from torch.optim.lr_scheduler import CosineAnnealingLR, LinearLR, SequentialLR
 
 from src.config.defaults import (
     CLIP_DEFAULT_FINETUNING_PHASES,
+    DEFAULT_AUGMENTATION_PROFILE,
     DEFAULT_BACKBONE_LR,
     DEFAULT_BATCH_SIZE,
     DEFAULT_CLASS_GRANULARITY,
@@ -33,6 +34,7 @@ from src.config.defaults import (
     DEFAULT_GRADIENT_CLIP_VALUE,
     DEFAULT_GRAYSCALE,
     DEFAULT_HEAD_LR,
+    DEFAULT_INVARIANCE_LOSS_WEIGHT,
     DEFAULT_K,
     DEFAULT_LORA_ALPHA,
     DEFAULT_LORA_DROPOUT,
@@ -47,6 +49,11 @@ from src.config.defaults import (
     DEFAULT_PATIENCE,
     DEFAULT_PIN_MEMORY,
     DEFAULT_PROMPT_DROPOUT_PROB,
+    DEFAULT_REID_CENTER_WEIGHT,
+    DEFAULT_REID_ID_WEIGHT,
+    DEFAULT_REID_LABEL_SMOOTHING,
+    DEFAULT_REID_METRIC_WEIGHT,
+    DEFAULT_REID_NUM_STRIPES,
     DEFAULT_RESIZE,
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
@@ -66,6 +73,7 @@ from src.config.defaults import (
     DEFAULT_USE_AMP,
     DEFAULT_USE_AUGMENT,
     DEFAULT_USE_BBOX,
+    DEFAULT_USE_BNNECK,
     DEFAULT_USE_EARLY_STOPPING,
     DEFAULT_USE_SCHEDULER,
     DEFAULT_VIEWS,
@@ -79,6 +87,7 @@ from src.models.backbone_factory import load_backbone_checkpoint
 from src.models.clip_model import create_clip_model
 from src.models.hybrid_model import create_hybrid_model
 from src.models.metric_learning_losses import create_metric_learning_loss
+from src.models.reid_head import CompositeReIDLoss
 from src.models.vision_model import create_vision_model
 from src.utils.io_utils import to_numpy
 from src.utils.json_utils import safe_json_dump
@@ -221,6 +230,9 @@ class FineTuningPipeline:
             grayscale=self.config.get("grayscale", DEFAULT_GRAYSCALE),
             use_bbox=self.config.get("use_bbox", DEFAULT_USE_BBOX),
             augment=augment,
+            augmentation_profile=str(
+                self.config.get("augmentation_profile", DEFAULT_AUGMENTATION_PROFILE)
+            ),
         )
         val_transform = create_standard_transform(
             size=image_size,
@@ -352,6 +364,10 @@ class FineTuningPipeline:
                 num_workers=self.config.get("num_workers", DEFAULT_NUM_WORKERS),
                 pin_memory=self.config.get("pin_memory", DEFAULT_PIN_MEMORY),
                 pooling=str(self.config.get("pooling", "cls")),
+                use_bnneck=bool(self.config.get("use_bnneck", DEFAULT_USE_BNNECK)),
+                reid_num_stripes=int(
+                    self.config.get("reid_num_stripes", DEFAULT_REID_NUM_STRIPES)
+                ),
                 **lora_kwargs,
             )
         else:
@@ -600,7 +616,39 @@ class FineTuningPipeline:
                 f"but the model has objective='{self.model.objective}'"
             )
 
-        if loss_type_lower in _METRIC_LEARNING_LOSSES:
+        use_bnneck = bool(self.config.get("use_bnneck", DEFAULT_USE_BNNECK))
+        if use_bnneck and self.model_type == "vision":
+            num_views = len(self.config.get("views", ["front"]))
+            actual_embedding_dim = self.model.embedding_dim * num_views
+            num_training_classes = self.dataset_dict[
+                "dataset"
+            ].get_num_classes_for_training()
+            criterion: torch.nn.Module = CompositeReIDLoss(
+                num_classes=num_training_classes,
+                embedding_dim=actual_embedding_dim,
+                metric_loss_type=loss_type,
+                id_weight=float(
+                    self.config.get("reid_id_weight", DEFAULT_REID_ID_WEIGHT)
+                ),
+                metric_weight=float(
+                    self.config.get("reid_metric_weight", DEFAULT_REID_METRIC_WEIGHT)
+                ),
+                center_weight=float(
+                    self.config.get("reid_center_weight", DEFAULT_REID_CENTER_WEIGHT)
+                ),
+                label_smoothing=float(
+                    self.config.get(
+                        "reid_label_smoothing", DEFAULT_REID_LABEL_SMOOTHING
+                    )
+                ),
+                metric_loss_kwargs=criterion_config,
+            )
+            logger.info(
+                "Criterion 'CompositeReIDLoss' created (metric_loss=%s, classes=%d)",
+                loss_type,
+                num_training_classes,
+            )
+        elif loss_type_lower in _METRIC_LEARNING_LOSSES:
             num_views = len(self.config.get("views", ["front"]))
             actual_embedding_dim = self.model.embedding_dim * num_views
             num_training_classes = self.dataset_dict[
@@ -778,6 +826,11 @@ class FineTuningPipeline:
             ),
             resume_from=resume_from,
             epoch_callback=epoch_callback,
+            invariance_loss_weight=float(
+                self.config.get(
+                    "invariance_loss_weight", DEFAULT_INVARIANCE_LOSS_WEIGHT
+                )
+            ),
         )
 
         self.results["finetuning"] = {

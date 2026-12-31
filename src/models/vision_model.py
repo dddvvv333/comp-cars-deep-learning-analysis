@@ -37,6 +37,7 @@ from src.utils.logging import get_logger, log_metrics
 from .backbone_factory import BackboneResult, build_vision_backbone
 from .base import resolve_amp_dtype, setup_amp_scaler, validate_common_model_params
 from .lora import inject_lora
+from .reid_head import BNNeckHead, CompositeReIDLoss
 
 __all__ = [
     "MultiViewVisionModel",
@@ -49,6 +50,31 @@ logger = get_logger(__name__)
 
 class VisionModelError(Exception):
     """Domain-specific exception for vision model errors."""
+
+
+def _apply_detail_perturbation_batch(images: torch.Tensor) -> torch.Tensor:
+    """Apply fast differentiable brightness/contrast + patch cutout perturbation."""
+    orig_shape = images.shape
+    flat = images.reshape(-1, *orig_shape[-3:]) if images.ndim == 5 else images
+    bsz, _ch, height, width = flat.shape
+    device = flat.device
+    dtype = flat.dtype
+
+    scale = torch.empty((bsz, 1, 1, 1), device=device, dtype=dtype).uniform_(0.7, 1.3)
+    bias = torch.empty((bsz, 1, 1, 1), device=device, dtype=dtype).uniform_(-0.15, 0.15)
+    perturbed = flat * scale + bias
+
+    if height >= 4 and width >= 4:
+        mask = torch.ones((bsz, 1, height, width), device=device, dtype=dtype)
+        ph = max(1, height // 6)
+        pw = max(1, width // 6)
+        for i in range(bsz):
+            top = int(torch.randint(0, max(1, height - ph), (1,), device=device).item())
+            left = int(torch.randint(0, max(1, width - pw), (1,), device=device).item())
+            mask[i, :, top : top + ph, left : left + pw] = 0.0
+        perturbed = perturbed * mask
+
+    return perturbed.reshape(orig_shape)
 
 
 def _compute_batch_recalls(
@@ -118,6 +144,8 @@ class MultiViewVisionModel(nn.Module):
         lora_dropout: float = 0.05,
         lora_target_modules: Sequence[str] | None = None,
         lora_backend: str = "native",
+        use_bnneck: bool = False,
+        reid_num_stripes: int = 1,
         backbone_override: BackboneResult | None = None,
     ) -> None:
         """Initialize the multi-view vision model.
@@ -140,6 +168,8 @@ class MultiViewVisionModel(nn.Module):
             lora_dropout: LoRA dropout probability.
             lora_target_modules: Optional target linear layer names for LoRA.
             lora_backend: ``'native'`` or ``'peft'``.
+            use_bnneck: Whether to attach a :class:`BNNeckHead` for Re-ID.
+            reid_num_stripes: Horizontal part-stripe count for ``BNNeckHead``.
             backbone_override: Optional pre-built :class:`BackboneResult`.
 
         Raises:
@@ -165,6 +195,8 @@ class MultiViewVisionModel(nn.Module):
         self.pin_memory = pin_memory
         self.pooling = pooling
         self.use_lora = bool(use_lora)
+        self.use_bnneck = bool(use_bnneck)
+        self.reid_num_stripes = int(reid_num_stripes)
 
         if backbone_override is not None:
             backbone_res = backbone_override
@@ -186,8 +218,14 @@ class MultiViewVisionModel(nn.Module):
                 backend=lora_backend,
             )
 
-        if self.objective == "classification":
-            self.head_layer: nn.Module = self._create_classification_layer()
+        if self.use_bnneck:
+            self.head_layer: nn.Module = BNNeckHead(
+                embedding_dim=self.embedding_dim * self.dataset.num_views,
+                num_classes=self.dataset.get_num_classes_for_training(),
+                num_stripes=self.reid_num_stripes,
+            )
+        elif self.objective == "classification":
+            self.head_layer = self._create_classification_layer()
         elif self.objective == "metric_learning":
             self.head_layer = nn.Identity()
         else:
@@ -312,6 +350,7 @@ class MultiViewVisionModel(nn.Module):
         """
         try:
             self.model.eval()
+            self.head_layer.eval()
             embeddings: list[torch.Tensor] = []
 
             with torch.no_grad():
@@ -323,6 +362,10 @@ class MultiViewVisionModel(nn.Module):
                 for batch in iterator:
                     images = batch["images"].to(self.device)
                     batch_embeddings = self.forward(images)
+                    if isinstance(self.head_layer, BNNeckHead):
+                        batch_embeddings = self.head_layer.extract_features(
+                            batch_embeddings, normalize=True
+                        )
                     embeddings.append(batch_embeddings.cpu())
 
             all_embeddings = torch.cat(embeddings, dim=0)
@@ -375,6 +418,7 @@ class MultiViewVisionModel(nn.Module):
         save_latest: bool = True,
         amp_dtype: str = "float16",
         epoch_callback: Callable[[int, dict[str, float]], None] | None = None,
+        invariance_loss_weight: float = 0.0,
     ) -> dict[str, list[Any]]:
         """Fine-tune the vision model.
 
@@ -398,6 +442,8 @@ class MultiViewVisionModel(nn.Module):
             amp_dtype: Autocast dtype (``'float16'``, ``'bfloat16'``, or ``'auto'``).
             epoch_callback: Optional callback invoked after each epoch with
                 ``(epoch_index, epoch_metrics)`` (e.g., for Optuna pruning).
+            invariance_loss_weight: Optional cosine-consistency weight against
+                synthetic detail perturbations during training.
 
         Returns:
             Dictionary containing per-epoch training and validation history.
@@ -508,6 +554,7 @@ class MultiViewVisionModel(nn.Module):
                     scaler=scaler,
                     gradient_clip_value=gradient_clip_value,
                     amp_torch_dtype=resolved_amp_dtype,
+                    invariance_loss_weight=invariance_loss_weight,
                 )
 
                 val_loss, val_accuracy, val_recalls = self._validate_epoch(
@@ -681,6 +728,7 @@ class MultiViewVisionModel(nn.Module):
         scaler: torch.amp.GradScaler | None = None,
         gradient_clip_value: float | None = None,
         amp_torch_dtype: torch.dtype = torch.float16,
+        invariance_loss_weight: float = 0.0,
     ) -> float:
         """Run one training epoch.
 
@@ -693,6 +741,8 @@ class MultiViewVisionModel(nn.Module):
             scaler: Optional ``GradScaler`` for AMP.
             gradient_clip_value: Optional maximum gradient norm.
             amp_torch_dtype: PyTorch dtype passed to ``torch.amp.autocast``.
+            invariance_loss_weight: Optional cosine-consistency weight against
+                synthetic detail perturbations during training.
 
         Returns:
             Average training loss for the epoch.
@@ -721,13 +771,26 @@ class MultiViewVisionModel(nn.Module):
                     enabled=use_amp,
                 ):
                     embeddings = self._extract_batch_features(images)
-                    if self.objective == "classification":
+                    if isinstance(self.head_layer, BNNeckHead) and isinstance(
+                        criterion, CompositeReIDLoss
+                    ):
+                        head_out = self.head_layer(embeddings)
+                        loss = criterion(head_out, labels)
+                    elif self.objective == "classification":
                         outputs = self.head_layer(embeddings)
                         loss = criterion(outputs, labels)
                     elif self.objective == "metric_learning":
                         loss = criterion(embeddings, labels)
                     else:
                         raise VisionModelError(f"Unknown objective: '{self.objective}'")
+
+                    if invariance_loss_weight > 0:
+                        perturbed = _apply_detail_perturbation_batch(images)
+                        pert_emb = self._extract_batch_features(perturbed)
+                        cons_loss = 1.0 - functional.cosine_similarity(
+                            embeddings, pert_emb, dim=-1
+                        ).mean()
+                        loss = loss + float(invariance_loss_weight) * cons_loss
 
                 if use_amp and scaler is not None:
                     scaler.scale(loss).backward()
@@ -799,7 +862,16 @@ class MultiViewVisionModel(nn.Module):
                 labels = batch["labels"].to(self.device, non_blocking=True)
                 emb = self._extract_batch_features(images)
 
-                if self.objective == "classification":
+                if isinstance(self.head_layer, BNNeckHead) and isinstance(
+                    criterion, CompositeReIDLoss
+                ):
+                    head_out = self.head_layer(emb)
+                    loss = criterion(head_out, labels)
+                    total_loss += loss.item()
+                    running_emb.append(head_out["bn_features"].cpu())
+                    running_lbl.append(labels.cpu())
+                    pbar.set_postfix({"loss": f"{(total_loss / (pbar.n + 1)):.4f}"})
+                elif self.objective == "classification":
                     outputs = self.head_layer(emb)
                     loss = criterion(outputs, labels)
                     total_loss += loss.item()

@@ -16,6 +16,7 @@ import yaml
 
 from .defaults import (
     CLASS_GRANULARITY_OPTIONS,
+    DEFAULT_AUGMENTATION_PROFILE,
     DEFAULT_BACKBONE_LR,
     DEFAULT_BATCH_SIZE,
     DEFAULT_CLASS_GRANULARITY,
@@ -36,6 +37,7 @@ from .defaults import (
     DEFAULT_GRADIENT_CLIP_VALUE,
     DEFAULT_GRAYSCALE,
     DEFAULT_HEAD_LR,
+    DEFAULT_INVARIANCE_LOSS_WEIGHT,
     DEFAULT_K,
     DEFAULT_LORA_ALPHA,
     DEFAULT_LORA_DROPOUT,
@@ -58,6 +60,11 @@ from .defaults import (
     DEFAULT_REDUCER_BATCH_SIZE,
     DEFAULT_REDUCER_METHODS,
     DEFAULT_REDUCER_TRIALS,
+    DEFAULT_REID_CENTER_WEIGHT,
+    DEFAULT_REID_ID_WEIGHT,
+    DEFAULT_REID_LABEL_SMOOTHING,
+    DEFAULT_REID_METRIC_WEIGHT,
+    DEFAULT_REID_NUM_STRIPES,
     DEFAULT_RESIZE,
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
@@ -79,6 +86,7 @@ from .defaults import (
     DEFAULT_USE_AMP,
     DEFAULT_USE_AUGMENT,
     DEFAULT_USE_BBOX,
+    DEFAULT_USE_BNNECK,
     DEFAULT_USE_EARLY_STOPPING,
     DEFAULT_USE_INCREMENTAL,
     DEFAULT_USE_SCHEDULER,
@@ -109,6 +117,9 @@ _VALID_OBJECTIVES: frozenset[str] = frozenset(
     }
 )
 _VALID_SSL_METHODS: frozenset[str] = frozenset({"simclr", "byol", "dino"})
+_VALID_AUGMENTATION_PROFILES: frozenset[str] = frozenset(
+    {"standard", "detail_invariant", "reid_preserving"}
+)
 _VALID_AMP_DTYPES: frozenset[str] = frozenset({"float16", "bfloat16", "auto"})
 _VALID_REDUCER_METHODS: frozenset[str] = frozenset({"pca", "umap", "tsne"})
 _VALID_CLUSTERING_METHODS: frozenset[str] = frozenset(
@@ -331,6 +342,15 @@ class TrainingConfig:
     ssl_student_temp: float = DEFAULT_SSL_STUDENT_TEMP
     ssl_teacher_temp: float = DEFAULT_SSL_TEACHER_TEMP
     ssl_center_momentum: float = DEFAULT_SSL_CENTER_MOMENTUM
+    # Vehicle Re-ID & detail-invariance settings
+    augmentation_profile: str = DEFAULT_AUGMENTATION_PROFILE
+    invariance_loss_weight: float = DEFAULT_INVARIANCE_LOSS_WEIGHT
+    use_bnneck: bool = DEFAULT_USE_BNNECK
+    reid_num_stripes: int = DEFAULT_REID_NUM_STRIPES
+    reid_id_weight: float = DEFAULT_REID_ID_WEIGHT
+    reid_metric_weight: float = DEFAULT_REID_METRIC_WEIGHT
+    reid_center_weight: float = DEFAULT_REID_CENTER_WEIGHT
+    reid_label_smoothing: float = DEFAULT_REID_LABEL_SMOOTHING
     # Tracking & paths
     mlflow_tracking_uri: str | None = None
     mlflow_experiment_name: str = DEFAULT_MLFLOW_EXPERIMENT_NAME
@@ -443,6 +463,23 @@ class TrainingConfig:
             raise ConfigError("ssl_local_crops must be >= 1.")
         if self.ssl_local_size <= 0:
             raise ConfigError("ssl_local_size must be > 0.")
+        if self.augmentation_profile not in _VALID_AUGMENTATION_PROFILES:
+            raise ConfigError(
+                f"Unsupported augmentation_profile '{self.augmentation_profile}'. "
+                f"Expected one of {sorted(_VALID_AUGMENTATION_PROFILES)}."
+            )
+        if self.invariance_loss_weight < 0:
+            raise ConfigError("invariance_loss_weight must be >= 0.")
+        if self.reid_num_stripes < 1:
+            raise ConfigError("reid_num_stripes must be >= 1.")
+        if (
+            self.reid_id_weight < 0
+            or self.reid_metric_weight < 0
+            or self.reid_center_weight < 0
+        ):
+            raise ConfigError("Re-ID loss weights must be >= 0.")
+        if not (0.0 <= self.reid_label_smoothing < 1.0):
+            raise ConfigError("reid_label_smoothing must be in [0, 1).")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -478,6 +515,8 @@ class TrainingConfig:
         props["lora_r"]["minimum"] = 1
         props["ssl_method"]["enum"] = sorted(_VALID_SSL_METHODS)
         props["ssl_local_crops"]["minimum"] = 1
+        props["augmentation_profile"]["enum"] = sorted(_VALID_AUGMENTATION_PROFILES)
+        props["reid_num_stripes"]["minimum"] = 1
         return schema
 
     def to_dict(self) -> dict[str, Any]:

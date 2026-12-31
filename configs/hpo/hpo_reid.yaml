@@ -1,0 +1,74 @@
+study_name: "hpo_reid_and_invariance"
+stage: "stage1"
+direction: "maximize"
+objective_metric: "composite_recall"
+n_trials: 24
+pruner:
+  type: "median"
+  n_startup_trials: 5
+  n_warmup_steps: 5
+mlflow_experiment_name: "compcars_hpo_reid"
+
+base_config:
+  views: ["front"]
+  class_granularity: "model+year"
+  min_images: 8
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+  split_strategy: "stratified"
+  dynamic_train_pairing: true
+  extract_test_embeddings: true
+  seed: 333
+  image_size: [224, 224]
+  grayscale: false
+  use_bbox: true
+  augment: true
+  model_type: "vision"
+  model_name: "tv:convnext_tiny"
+  weights: "DEFAULT"
+  objective: "metric_learning"
+  sampling_strategy: "pk"
+  batch_size: 64
+  p_classes: 16
+  k_samples: 4
+  num_workers: 4
+  pin_memory: true
+  device: "cuda"
+  finetune_criterion: "multisimilarity"
+  finetune_optimizer_type: "AdamW"
+  finetune_epochs: 30
+  use_scheduler: true
+  scheduler_type: "cosine_warmup"
+  warmup_epochs: 3
+  use_early_stopping: true
+  patience: 7
+  use_amp: true
+  amp_dtype: "auto"
+
+search_space:
+  augmentation_profile:
+    type: "categorical"
+    choices: ["standard", "detail_invariant", "reid_preserving"]
+  use_bnneck:
+    type: "categorical"
+    choices: [true, false]
+  reid_num_stripes:
+    type: "categorical"
+    choices: [1, 3, 4]
+    when:
+      use_bnneck: true
+  reid_center_weight:
+    type: "logfloat"
+    low: 1.0e-5
+    high: 5.0e-3
+    when:
+      use_bnneck: true
+  invariance_loss_weight:
+    type: "float"
+    low: 0.0
+    high: 0.5
+  finetune_backbone_lr:
+    type: "logfloat"
+    low: 1.0e-5
+    high: 5.0e-4
