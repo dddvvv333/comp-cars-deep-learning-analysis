@@ -83,7 +83,7 @@ dev = [
 
 [project.urls]
 Homepage = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis"
-Documentation = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis/blob/main/README.md"
+Documentation = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis/blob/followup-study/README.md"
 Repository = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis.git"
 "Bug Tracker" = "https://github.com/dddvvv333/comp-cars-deep-learning-analysis/issues"
 

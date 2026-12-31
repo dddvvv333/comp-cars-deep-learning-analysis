@@ -10,7 +10,7 @@ This project follows [Semantic Versioning](https://semver.org/).
   - Added `src/models/backbone_factory.py` (`timm`, `torchvision`, HuggingFace DINOv2), `src/models/lora.py`, `src/models/hybrid_model.py`, `SigLIPLoss` in `src/models/metric_learning_losses.py`, and joint CLIP/SigLIP/SigLIP2 training with differential LRs.
   - Added pluggable MLflow tracking sink in `src/utils/logging.py` and pinned extras (`train`, `manifold`, `tracking`, `explorer`) in `pyproject.toml` / `uv.lock`.
 - **Declarative YAML Optuna HPO & multimodal prompt engineering (Phase 2):**
-  - Added `src/hpo/` (`search_space.py`, `stage1_hpo.py`, `stage2_hpo.py`), `compcars-hpo` CLI (`scripts/pipeline/hpo.py`), and 11 exploration YAMLs under `configs/hpo/`.
+  - Added `src/hpo/` (`search_space.py`, `stage1_hpo.py`, `stage2_hpo.py`), `compcars-hpo` CLI (`scripts/pipeline/hpo.py`), and 13 exploration YAMLs under `configs/hpo/`.
   - Added `src/data/prompt_engineering.py`, tabular vehicle attributes in `CarDataFrameMaker`, `MultiViewCLIPModel.encode_text_ensemble()`, and `scripts/evaluation/prompt_ablation.py`.
 - **Self-Supervised Learning on unlabeled vehicles (Phase 3):**
   - Added `src/data/ssl_transforms.py`, `src/data/unlabeled_dataset.py`, `src/models/ssl_model.py` (SimCLR/BYOL/DINO), `load_backbone_checkpoint()`, and `objective="ssl"` warm-start transfer into Stage 1.

@@ -7,7 +7,7 @@ Thank you for contributing to **CompCars Deep Learning Analysis**.
 This project uses [`uv`](https://docs.astral.sh/uv/) and Python **3.12+**:
 
 ```bash
-uv sync --extra train
+uv sync --extra train --extra manifold --extra tracking --extra explorer
 uv run pre-commit install
 ```
 
@@ -16,13 +16,13 @@ uv run pre-commit install
 - **Formatting & Linting:** `ruff` (`line-length = 88`, rules `E,F,W,I,D,UP,B,N,SIM`).
 - **Docstrings:** Google-style docstrings for all public modules, classes, and functions.
 - **Typing:** Strict `mypy src/` with no untyped defs.
-- **Testing:** `pytest` must pass with **zero warnings** and **>= 95% coverage** on `src/`.
-- **Stage separation:** Keep `src/utils/` and Stage 2 CPU workflows free of eager `torch` imports.
+- **Testing:** `pytest` must pass with **>= 95% coverage** on `src/`.
+- **Stage separation:** Keep `src/utils/`, `src/evaluation/`, and Stage 2 CPU workflows (`manifold` + `tracking` extras) free of eager `torch` imports.
 
 ## Running Checks
 
 ```bash
-make lint        # uv run ruff check src/ scripts/ tests/
+make lint        # uv run ruff check src/ scripts/ tests/ app/
 make typecheck   # uv run mypy src/
 make test        # uv run pytest -q --cov=src --cov-report=term-missing
 make tf-validate # terraform fmt -check & validate (local static check only)

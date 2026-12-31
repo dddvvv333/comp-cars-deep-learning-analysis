@@ -1,15 +1,15 @@
 .PHONY: install lint format typecheck test check docker-cpu docker-gpu tf-validate clean
 
-IMAGE_TAG ?= 3.2.0
+IMAGE_TAG ?= 4.0.0
 
 install:
-	uv sync --extra train
+	uv sync --extra train --extra manifold --extra tracking --extra explorer
 
 lint:
-	uv run ruff check src/ scripts/ tests/
+	uv run ruff check src/ scripts/ tests/ app/
 
 format:
-	uv run ruff format src/ scripts/ tests/
+	uv run ruff format src/ scripts/ tests/ app/
 
 typecheck:
 	uv run mypy src/

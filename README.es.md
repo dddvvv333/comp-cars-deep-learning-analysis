@@ -126,11 +126,12 @@ Los resultados indican que es posible identificar modelos de vehículos de forma
 
 ## Estructura del repositorio
 
-- [`src/`](src): Módulos centrales orientados a objetos (`config`, `data`, `models`, `clustering`, `pipeline`, `utils` — incluyendo `logging.py` y `gcs.py`).
-- [`scripts/`](scripts): Scripts ejecutables para Etapa 1 (entrenamiento/extracción), Etapa 2 (*clustering*), extracción (`JSON → CSV`), análisis estadístico, visualización y operaciones GCP (`scripts/cloud/`).
-- [`configs/`](configs): Archivos YAML separados por etapa: `configs/training/*.yaml` (entrenamiento y extracción en GPU) y `configs/clustering.yaml` (reducción y *clustering* en CPU).
+- [`src/`](src): Módulos centrales orientados a objetos (`config`, `data`, `models`, `clustering`, `evaluation`, `hpo`, `pipeline`, `reporting`, `utils` — incluyendo `logging.py` y `gcs.py`).
+- [`scripts/`](scripts): Scripts ejecutables para Etapa 1 (entrenamiento/extracción), Etapa 2 (*clustering*), HPO (`hpo.py`), ablación de *prompts*, extracción (`JSON → CSV`), análisis estadístico, visualización y operaciones GCP (`scripts/cloud/`).
+- [`configs/`](configs): Archivos YAML separados por etapa: `configs/training/*.yaml` (entrenamiento, SSL, Re-ID y extracción en GPU), `configs/hpo/*.yaml` (13 configuraciones declarativas de exploración Optuna) y `configs/clustering.yaml` (reducción y *clustering* en CPU).
+- [`app/`](app): Explorador interactivo en Streamlit (`app/explorer.py`) para *leaderboards*, gráficos de clústeres 2-D/3-D y recuperación CBIR.
 - [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml) y [`docker/`](docker): Imágenes multi-target (`gpu`, `cpu`, `dev`) con *entrypoint* compatible con GCS.
-- [`infra/terraform/`](infra/terraform): Infraestructura modular en Terraform para GCP (APIs, VPC/NAT, GCS, Artifact Registry, IAM, VMs GCE GPU/CPU, Vertex AI Workbench y TensorBoard).
+- [`infra/terraform/`](infra/terraform): Infraestructura modular en Terraform para GCP (APIs, VPC/NAT, GCS, Artifact Registry, IAM, VMs GCE GPU/CPU con *presets* `gpu_profile`, servidor MLflow opcional en Cloud Run, Vertex AI Workbench y TensorBoard).
 - [`tests/`](tests): Pruebas unitarias y de integración.
 - [`pyproject.toml`](pyproject.toml) y [`uv.lock`](uv.lock): Definición del proyecto y bloqueo de dependencias con `uv`.
 
@@ -147,7 +148,14 @@ Las carpetas `results/`, `dataset/image/` y `.venv/` no se versionan; los result
 **Instalación del entorno:**
 
 ```bash
-uv sync
+# Núcleo + Etapa 2 (sin PyTorch)
+uv sync --extra manifold --extra tracking
+
+# Etapa 1 (entrenamiento GPU, SSL, Re-ID, híbridos, LoRA)
+uv sync --extra train --extra tracking
+
+# Entorno local completo (incluyendo explorador Streamlit)
+uv sync --extra train --extra manifold --extra tracking --extra explorer
 ```
 
 **Flujo de ejecución principal:**
@@ -174,17 +182,17 @@ uv run scripts/visualization/visualize_vision_models.py
 uv run scripts/visualization/visualize_clip_layers.py
 ```
 
-**Logging estructurado y métricas ML (`src.utils.logging`, v2.1.0+):**
-- Logging basado únicamente en la biblioteca estándar con formato de consola legible y JSON-lines compatible con GCP Cloud Logging (`timestamp`, `severity`, `message`, `logger`, `module`, `line`, contexto y extras).
+**Logging estructurado y métricas ML (`src.utils.logging`):**
+- Logging basado únicamente en la biblioteca estándar con formato de consola legible y JSON-lines compatible con GCP Cloud Logging (`timestamp`, `severity`, `message`, `logger`, `module`, `line`, contexto y extras), más *sink* opcional de MLflow (extra `tracking`).
 - Configurable por flags CLI (`--log-level`, `--log-format console|json`, `--log-file`) o variables de entorno (`LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`).
 - Cada ejecución de Etapa 1 y Etapa 2 guarda automáticamente `run.log` (texto legible), `events.jsonl` (eventos estructurados con contexto `stage`/`experiment`) y `metrics.jsonl` (hiperparámetros, métricas por época/clustering y resumen).
 
-**Ejecución con Docker (v2.2.0):**
+**Ejecución con Docker (`v4.0.0`):**
 
 ```bash
-# Construir imágenes para Etapa 1 (GPU) y Etapa 2 (CPU)
-docker build --target gpu -t compcars-gpu:2.2.0 .
-docker build --target cpu -t compcars-cpu:2.2.0 .
+# Construir imágenes para Etapa 1 (GPU: train+tracking) y Etapa 2 (CPU: sin PyTorch, manifold+tracking)
+docker build --target gpu -t compcars-gpu:4.0.0 .
+docker build --target cpu -t compcars-cpu:4.0.0 .
 
 # Ejecutar localmente con Docker Compose
 docker compose up stage1-gpu
@@ -192,11 +200,11 @@ docker compose up stage2-cpu
 docker compose --profile test run --rm dev-test
 ```
 
-El *entrypoint* (`docker/entrypoint.sh`) soporta sincronización opcional con `GCS_DATA_URI` / `GCS_OUTPUT_URI` mediante `python -m src.utils.gcs` (se omite automáticamente cuando Vertex AI monta buckets bajo `/gcs/`).
+El *entrypoint* (`docker/entrypoint.sh`) soporta los subcomandos `stage1`, `stage2` y `hpo`, además de sincronización opcional con `GCS_DATA_URI` / `GCS_OUTPUT_URI` mediante `python -m src.utils.gcs` (se omite automáticamente cuando Vertex AI monta buckets bajo `/gcs/`).
 
-**Infraestructura GCP con Terraform y Vertex AI (v2.2.0):**
+**Infraestructura GCP con Terraform y Vertex AI (`v4.0.0`):**
 
-La configuración modular en [`infra/terraform/`](infra/terraform/README.md) aprovisiona VPC/NAT + SSH solo vía IAP, buckets GCS (`data`, `artifacts`, `vertex-staging`), Artifact Registry, IAM con privilegio mínimo, VMs GCE Spot con *toggles* (GPU T4 + CPU `c4-standard-16` con `hyperdisk-balanced`), y Vertex AI TensorBoard + Workbench opcional.
+La configuración modular en [`infra/terraform/`](infra/terraform/README.md) aprovisiona VPC/NAT + SSH solo vía IAP, buckets GCS (`data`, `artifacts`, `vertex-staging`), Artifact Registry, IAM con privilegio mínimo, VMs GCE Spot con *toggles* (GPU con *presets* `gpu_profile` `t4`, `l4`, `a100_40gb`, `a100_80gb`, `custom` + CPU `c4-standard-16` con `hyperdisk-balanced`), servidor MLflow opcional en Cloud Run (`enable_mlflow_server = false` por defecto) y Vertex AI TensorBoard + Workbench opcional.
 
 ```bash
 # Aprovisionar infraestructura
@@ -218,6 +226,17 @@ python scripts/cloud/submit_vertex_job.py \
   --data-bucket compcars-dev-tu-proyecto-data \
   --artifacts-bucket compcars-dev-tu-proyecto-artifacts \
   --spot --dry-run
+
+# Simular (dry-run) un pipeline de 2 etapas en Vertex AI (Etapa 1 GPU -> Etapa 2 CPU)
+compcars-pipeline \
+  --project tu-proyecto \
+  --region us-central1 \
+  --gpu-profile l4 \
+  --gpu-image-uri us-central1-docker.pkg.dev/tu-proyecto/compcars-dev-docker/compcars-gpu:4.0.0 \
+  --cpu-image-uri us-central1-docker.pkg.dev/tu-proyecto/compcars-dev-docker/compcars-cpu:4.0.0 \
+  --data-bucket compcars-dev-tu-proyecto-data \
+  --artifacts-bucket compcars-dev-tu-proyecto-artifacts \
+  --dry-run
 ```
 
 **Puntos de entrada CLI y explorador (`v4.0.0`):**
@@ -227,6 +246,7 @@ python scripts/cloud/submit_vertex_job.py \
 - `compcars-hpo` — exploración Optuna declarativa vía YAML (`configs/hpo/*.yaml`) con soporte MLflow.
 - `compcars-report` — subcomandos `summarize`, `query`, `query-image` e `invariance-probe`.
 - `compcars-vertex` / `compcars-pipeline` / `compcars-gcs` — especificaciones Vertex AI (`--gpu-profile {t4,l4,a100}`, `--stage hpo`, `--mlflow-tracking-uri`, `--override`) y sincronización GCS.
+- `streamlit run app/explorer.py` — explorador interactivo de *leaderboard*, gráficos de clústeres 2-D/3-D con Plotly y búsqueda por similitud con miniaturas.
 
 **Ejecución de pruebas:**
 

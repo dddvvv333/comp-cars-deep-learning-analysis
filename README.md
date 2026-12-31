@@ -127,11 +127,12 @@ The results indicate that vehicle models can be identified in an unsupervised wa
 
 ## Repository structure
 
-- [`src/`](src): Core object-oriented modules (`config`, `data`, `models`, `clustering`, `pipeline`, `utils` — including `logging.py` and `gcs.py`).
-- [`scripts/`](scripts): Executable scripts for Stage 1 training/extraction, Stage 2 clustering, extraction (`JSON → CSV`), statistical analysis, visualization, and GCP operations (`scripts/cloud/`).
-- [`configs/`](configs): Stage-separated YAML files: `configs/training/*.yaml` (GPU fine-tuning and extraction) and `configs/clustering.yaml` (CPU dimensionality reduction and clustering).
+- [`src/`](src): Core object-oriented modules (`config`, `data`, `models`, `clustering`, `evaluation`, `hpo`, `pipeline`, `reporting`, `utils` — including `logging.py` and `gcs.py`).
+- [`scripts/`](scripts): Executable scripts for Stage 1 training/extraction, Stage 2 clustering, HPO (`hpo.py`), prompt ablation, extraction (`JSON → CSV`), statistical analysis, visualization, and GCP operations (`scripts/cloud/`).
+- [`configs/`](configs): Stage-separated YAML files: `configs/training/*.yaml` (GPU fine-tuning, SSL, Re-ID, and extraction), `configs/hpo/*.yaml` (13 declarative Optuna exploration configs), and `configs/clustering.yaml` (CPU dimensionality reduction and clustering).
+- [`app/`](app): Interactive Streamlit explorer (`app/explorer.py`) for leaderboards, 2-D/3-D cluster plots, and CBIR retrieval.
 - [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml), and [`docker/`](docker): Multi-target container builds (`gpu`, `cpu`, `dev`) with GCS-aware entrypoint.
-- [`infra/terraform/`](infra/terraform): Modular Terraform infrastructure for GCP (APIs, VPC/NAT, GCS, Artifact Registry, IAM, GCE GPU/CPU VMs, Vertex AI Workbench & TensorBoard).
+- [`infra/terraform/`](infra/terraform): Modular Terraform infrastructure for GCP (APIs, VPC/NAT, GCS, Artifact Registry, IAM, GCE GPU/CPU VMs with `gpu_profile` presets, optional Cloud Run MLflow server, Vertex AI Workbench & TensorBoard).
 - [`tests/`](tests): Unit and integration tests.
 - [`pyproject.toml`](pyproject.toml) and [`uv.lock`](uv.lock): Project definition and dependency lock with `uv`.
 
@@ -148,7 +149,14 @@ The `results/`, `dataset/image/` and `.venv/` folders are not version-controlled
 **Environment installation:**
 
 ```bash
-uv sync
+# Core + Stage 2 (PyTorch-free)
+uv sync --extra manifold --extra tracking
+
+# Stage 1 (GPU training, SSL, Re-ID, hybrids, LoRA)
+uv sync --extra train --extra tracking
+
+# Full local development environment (including Streamlit explorer)
+uv sync --extra train --extra manifold --extra tracking --extra explorer
 ```
 
 **Main execution flow:**
@@ -175,17 +183,17 @@ uv run scripts/visualization/visualize_vision_models.py
 uv run scripts/visualization/visualize_clip_layers.py
 ```
 
-**Structured logging & ML metrics (`src.utils.logging`, v2.1.0+):**
-- Zero-dependency stdlib logging with console and GCP Cloud Logging-compatible JSON-lines (`timestamp`, `severity`, `message`, `logger`, `module`, `line`, context & extras).
+**Structured logging & ML metrics (`src.utils.logging`):**
+- Zero-dependency stdlib logging with console and GCP Cloud Logging-compatible JSON-lines (`timestamp`, `severity`, `message`, `logger`, `module`, `line`, context & extras), plus an optional pluggable MLflow tracking sink (`tracking` extra).
 - Configurable via CLI flags (`--log-level`, `--log-format console|json`, `--log-file`) or environment variables (`LOG_LEVEL`, `LOG_FORMAT`, `LOG_FILE`).
 - Each Stage 1 and Stage 2 run automatically writes `run.log` (human-readable), `events.jsonl` (structured logs with `stage`/`experiment` context), and `metrics.jsonl` (hyperparameters, epoch/clustering metrics, and summary).
 
-**Docker execution (v2.2.0):**
+**Docker execution (`v4.0.0`):**
 
 ```bash
-# Build Stage 1 (GPU) and Stage 2 (CPU) images
-docker build --target gpu -t compcars-gpu:2.2.0 .
-docker build --target cpu -t compcars-cpu:2.2.0 .
+# Build Stage 1 (GPU: train+tracking) and Stage 2 (CPU: PyTorch-free manifold+tracking) images
+docker build --target gpu -t compcars-gpu:4.0.0 .
+docker build --target cpu -t compcars-cpu:4.0.0 .
 
 # Run locally with Docker Compose
 docker compose up stage1-gpu
@@ -193,11 +201,11 @@ docker compose up stage2-cpu
 docker compose --profile test run --rm dev-test
 ```
 
-The container entrypoint (`docker/entrypoint.sh`) supports optional `GCS_DATA_URI` / `GCS_OUTPUT_URI` sync via `python -m src.utils.gcs` (skipped automatically when Vertex AI mounts buckets under `/gcs/`).
+The container entrypoint (`docker/entrypoint.sh`) supports `stage1`, `stage2`, and `hpo` subcommands as well as optional `GCS_DATA_URI` / `GCS_OUTPUT_URI` sync via `python -m src.utils.gcs` (skipped automatically when Vertex AI mounts buckets under `/gcs/`).
 
-**GCP infrastructure with Terraform & Vertex AI (v2.2.0):**
+**GCP infrastructure with Terraform & Vertex AI (`v4.0.0`):**
 
-Modular Terraform lives in [`infra/terraform/`](infra/terraform/README.md) and provisions VPC/NAT + IAP-only SSH, GCS buckets (`data`, `artifacts`, `vertex-staging`), Artifact Registry, least-privilege IAM, toggleable GCE Spot VMs (GPU T4 + CPU `c4-standard-16` with `hyperdisk-balanced`), and Vertex AI TensorBoard + optional Workbench.
+Modular Terraform lives in [`infra/terraform/`](infra/terraform/README.md) and provisions VPC/NAT + IAP-only SSH, GCS buckets (`data`, `artifacts`, `vertex-staging`), Artifact Registry, least-privilege IAM, toggleable GCE Spot VMs (GPU `gpu_profile` presets `t4`, `l4`, `a100_40gb`, `a100_80gb`, `custom` + CPU `c4-standard-16` with `hyperdisk-balanced`), optional internal-only Cloud Run MLflow server (`enable_mlflow_server = false` by default), and Vertex AI TensorBoard + optional Workbench.
 
 ```bash
 # Provision infrastructure
@@ -261,7 +269,7 @@ uv run pytest tests/
 - **Instance-level re-identification & invariance:** `BNNeckHead`, `GeM2d`, `PartStripePool`, `CenterLoss`, `vehicle_id` granularity, and `compcars-report invariance-probe`.
 - **Text label engineering (*Prompt Engineering*):** structured prompt presets, tabular vehicle metadata, text ensembling, and `scripts/evaluation/prompt_ablation.py`.
 - **New reduction and clustering algorithms:** `densmap`, `spectral`, `pacmap`, lazy `trimap`, parameter-free `finch`, and `igraph`/`leidenalg` `louvain`/`leiden` clustering with topology metrics.
-- **Hybrid CNN-Transformer architectures:** combine the local pattern extraction of convolutions with the global understanding of Transformers.
+- **Hybrid CNN-Transformer architectures:** unified backbone factory (`src/models/backbone_factory.py`), `maxvit_t`, `coatnet_0`, and dual-branch ConvNeXt+DINOv2 hybrid model (`src/models/hybrid_model.py`).
 
 ---
 
