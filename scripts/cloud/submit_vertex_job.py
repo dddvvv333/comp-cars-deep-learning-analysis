@@ -4,15 +4,17 @@ Generates a Vertex AI ``CustomJob`` YAML configuration targeting either:
 
 * ``stage1`` (GPU): fine-tuning and embedding extraction (``finetuning``)
 * ``stage2`` (CPU): dimensionality reduction and clustering (``embeddings``)
+* ``hpo`` (GPU or CPU): declarative YAML Optuna HPO (``hpo``)
 
 Buckets are mounted via Vertex AI Cloud Storage FUSE under ``/gcs/<bucket>``.
 
 Example:
     python scripts/cloud/submit_vertex_job.py \
         --stage stage1 \
+        --gpu-profile l4 \
         --project my-gcp-project \
         --region us-central1 \
-        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:3.2.0 \
+        --image-uri us-central1-docker.pkg.dev/proj/repo/compcars-gpu:4.0.0 \
         --data-bucket compcars-dev-my-gcp-project-data \
         --artifacts-bucket compcars-dev-my-gcp-project-artifacts \
         --experiment-name resnet50_classification \
@@ -54,7 +56,42 @@ DEFAULT_STAGE1_CONFIG = "/app/configs/training/resnet50_classification.yaml"
 DEFAULT_STAGE2_MACHINE = "c4-standard-16"
 DEFAULT_STAGE2_CONFIG = "/app/configs/clustering.yaml"
 
+DEFAULT_HPO_STAGE1_CONFIG = "/app/configs/hpo/resnet50_metric_learning.yaml"
+DEFAULT_HPO_STAGE2_CONFIG = "/app/configs/hpo/stage2_clustering.yaml"
+
+GPU_PROFILES: dict[str, tuple[str, str, int]] = {
+    "t4": ("n1-standard-4", "NVIDIA_TESLA_T4", 1),
+    "l4": ("g2-standard-8", "NVIDIA_L4", 1),
+    "a100": ("a2-highgpu-1g", "NVIDIA_TESLA_A100", 1),
+}
+
 DEFAULT_TIMEOUT = "86400s"
+
+
+def _resolve_gpu_spec(
+    *,
+    gpu_profile: str | None,
+    machine_type: str | None,
+    accelerator_type: str | None,
+    accelerator_count: int | None,
+) -> tuple[str, str, int]:
+    """Resolve GCE machine type, accelerator type, and count from profile/overrides."""
+    if gpu_profile is not None:
+        if gpu_profile not in GPU_PROFILES:
+            valid = ", ".join(sorted(GPU_PROFILES))
+            raise ValueError(f"gpu_profile must be one of {valid}, got: {gpu_profile}")
+        prof_machine, prof_accel, prof_count = GPU_PROFILES[gpu_profile]
+    else:
+        prof_machine = DEFAULT_STAGE1_MACHINE
+        prof_accel = DEFAULT_STAGE1_ACCELERATOR
+        prof_count = DEFAULT_STAGE1_ACCELERATOR_COUNT
+
+    resolved_machine = machine_type or prof_machine
+    resolved_accel = prof_accel if accelerator_type is None else accelerator_type
+    resolved_count = prof_count if accelerator_count is None else accelerator_count
+    if resolved_count < 0:
+        raise ValueError("accelerator_count must be >= 0")
+    return resolved_machine, resolved_accel, resolved_count
 
 
 def build_custom_job_spec(
@@ -69,10 +106,15 @@ def build_custom_job_spec(
     experiment_dir: str | None = None,
     dataset_filename: str = "dataset.csv",
     service_account: str | None = None,
+    gpu_profile: str | None = None,
     machine_type: str | None = None,
     accelerator_type: str | None = None,
     accelerator_count: int | None = None,
     tensorboard: str | None = None,
+    mlflow_tracking_uri: str | None = None,
+    overrides: Sequence[str] | None = None,
+    hpo_stage: str = "stage1",
+    n_trials: int | None = None,
     spot: bool = False,
     timeout: str = DEFAULT_TIMEOUT,
     log_level: str = "INFO",
@@ -81,22 +123,27 @@ def build_custom_job_spec(
     """Construct a Vertex AI CustomJob configuration dictionary.
 
     Args:
-        stage: Pipeline stage, either ``"stage1"`` (GPU) or ``"stage2"`` (CPU).
+        stage: Pipeline stage: ``"stage1"`` (GPU), ``"stage2"`` (CPU), or ``"hpo"``.
         image_uri: Artifact Registry Docker image URI for the job container.
         data_bucket: GCS bucket name containing the dataset (mounted at ``/gcs``).
         artifacts_bucket: GCS bucket name for experiments, results, and outputs.
         job_name: Display/output prefix name for the job.
         config_path: Container path to the YAML configuration file.
         experiment_name: Experiment name used for Stage 1 outputs and default
-            Stage 2 input directory.
+            Stage 2 / HPO directory.
         experiment_dir: Explicit Stage 2 experiment directory path (defaults to
             ``/gcs/<artifacts_bucket>/experiments/<experiment_name>``).
         dataset_filename: Dataset CSV filename inside ``data_bucket``.
         service_account: Optional GCP service account email for execution.
+        gpu_profile: Optional preset GPU profile (``"t4"``, ``"l4"``, ``"a100"``).
         machine_type: GCE machine type override.
-        accelerator_type: Vertex AI accelerator type (Stage 1 only by default).
+        accelerator_type: Vertex AI accelerator type override.
         accelerator_count: Number of accelerators to attach.
         tensorboard: Optional Vertex AI TensorBoard resource name.
+        mlflow_tracking_uri: Optional MLflow tracking server URI.
+        overrides: Optional repeatable ``KEY=VALUE`` overrides forwarded to Stage 1/2.
+        hpo_stage: Target stage when ``stage == "hpo"`` (``stage1`` or ``stage2``).
+        n_trials: Optional Optuna trial count override when ``stage == "hpo"``.
         spot: If ``True``, schedule the job using Spot VMs.
         timeout: Maximum job duration string (e.g., ``"86400s"``).
         log_level: Runtime ``LOG_LEVEL`` environment variable.
@@ -107,10 +154,13 @@ def build_custom_job_spec(
         for ``gcloud ai custom-jobs create --config=...``.
 
     Raises:
-        ValueError: If ``stage`` is invalid or accelerator settings are negative.
+        ValueError: If ``stage``, ``gpu_profile``, ``hpo_stage``, or accelerator
+            settings are invalid.
     """
-    if stage not in {"stage1", "stage2"}:
-        raise ValueError(f"stage must be 'stage1' or 'stage2', got: {stage}")
+    if stage not in {"stage1", "stage2", "hpo"}:
+        raise ValueError(f"stage must be 'stage1', 'stage2', or 'hpo', got: {stage}")
+    if hpo_stage not in {"stage1", "stage2"}:
+        raise ValueError(f"hpo_stage must be 'stage1' or 'stage2', got: {hpo_stage}")
 
     dataset_path = f"/gcs/{data_bucket}/{dataset_filename.lstrip('/')}"
     experiments_root = f"/gcs/{artifacts_bucket}/experiments"
@@ -120,18 +170,12 @@ def build_custom_job_spec(
     container_args: list[str]
 
     if stage == "stage1":
-        resolved_machine = machine_type or DEFAULT_STAGE1_MACHINE
-        resolved_accel = (
-            DEFAULT_STAGE1_ACCELERATOR if accelerator_type is None else accelerator_type
+        resolved_machine, resolved_accel, resolved_count = _resolve_gpu_spec(
+            gpu_profile=gpu_profile,
+            machine_type=machine_type,
+            accelerator_type=accelerator_type,
+            accelerator_count=accelerator_count,
         )
-        resolved_count = (
-            DEFAULT_STAGE1_ACCELERATOR_COUNT
-            if accelerator_count is None
-            else accelerator_count
-        )
-        if resolved_count < 0:
-            raise ValueError("accelerator_count must be >= 0")
-
         machine_spec = {"machineType": resolved_machine}
         if resolved_accel and resolved_count > 0:
             machine_spec["acceleratorType"] = resolved_accel
@@ -150,7 +194,9 @@ def build_custom_job_spec(
             "--device",
             "cuda" if (resolved_accel and resolved_count > 0) else "cpu",
         ]
-    else:
+        for ov in overrides or ():
+            container_args.extend(["--override", ov])
+    elif stage == "stage2":
         resolved_machine = machine_type or DEFAULT_STAGE2_MACHINE
         machine_spec = {"machineType": resolved_machine}
         if accelerator_type and (accelerator_count or 0) > 0:
@@ -169,6 +215,64 @@ def build_custom_job_spec(
             "--output-dir",
             f"{results_root}/{experiment_name}",
         ]
+        for ov in overrides or ():
+            container_args.extend(["--override", ov])
+    else:
+        if hpo_stage == "stage1":
+            resolved_machine, resolved_accel, resolved_count = _resolve_gpu_spec(
+                gpu_profile=gpu_profile,
+                machine_type=machine_type,
+                accelerator_type=accelerator_type,
+                accelerator_count=accelerator_count,
+            )
+            machine_spec = {"machineType": resolved_machine}
+            if resolved_accel and resolved_count > 0:
+                machine_spec["acceleratorType"] = resolved_accel
+                machine_spec["acceleratorCount"] = resolved_count
+
+            container_args = [
+                "hpo",
+                "--stage",
+                "stage1",
+                "--hpo-config",
+                config_path or DEFAULT_HPO_STAGE1_CONFIG,
+                "--dataset",
+                dataset_path,
+                "--output-dir",
+                f"{results_root}/hpo/{experiment_name}",
+                "--device",
+                "cuda" if (resolved_accel and resolved_count > 0) else "cpu",
+            ]
+        else:
+            resolved_machine = machine_type or DEFAULT_STAGE2_MACHINE
+            machine_spec = {"machineType": resolved_machine}
+            if accelerator_type and (accelerator_count or 0) > 0:
+                machine_spec["acceleratorType"] = accelerator_type
+                machine_spec["acceleratorCount"] = accelerator_count
+
+            resolved_exp_dir = experiment_dir or f"{experiments_root}/{experiment_name}"
+            container_args = [
+                "hpo",
+                "--stage",
+                "stage2",
+                "--hpo-config",
+                config_path or DEFAULT_HPO_STAGE2_CONFIG,
+                "--experiment-dir",
+                resolved_exp_dir,
+                "--output-dir",
+                f"{results_root}/hpo/{experiment_name}",
+            ]
+        if n_trials is not None:
+            container_args.extend(["--n-trials", str(n_trials)])
+        if mlflow_tracking_uri:
+            container_args.extend(["--mlflow-tracking-uri", mlflow_tracking_uri])
+
+    env_vars = [
+        {"name": "LOG_LEVEL", "value": log_level},
+        {"name": "LOG_FORMAT", "value": log_format},
+    ]
+    if mlflow_tracking_uri:
+        env_vars.append({"name": "MLFLOW_TRACKING_URI", "value": mlflow_tracking_uri})
 
     spec: dict[str, Any] = {
         "workerPoolSpecs": [
@@ -178,10 +282,7 @@ def build_custom_job_spec(
                 "containerSpec": {
                     "imageUri": image_uri,
                     "args": container_args,
-                    "env": [
-                        {"name": "LOG_LEVEL", "value": log_level},
-                        {"name": "LOG_FORMAT", "value": log_format},
-                    ],
+                    "env": env_vars,
                 },
             }
         ],
@@ -215,9 +316,39 @@ def _build_parser() -> argparse.ArgumentParser:
     add_logging_arguments(parser)
     parser.add_argument(
         "--stage",
-        choices=("stage1", "stage2"),
+        choices=("stage1", "stage2", "hpo"),
         required=True,
-        help="Pipeline stage to execute ('stage1' GPU or 'stage2' CPU).",
+        help="Pipeline stage to execute ('stage1' GPU, 'stage2' CPU, or 'hpo').",
+    )
+    parser.add_argument(
+        "--gpu-profile",
+        choices=tuple(GPU_PROFILES.keys()),
+        default=None,
+        help="Preset GPU sizing profile ('t4', 'l4', or 'a100').",
+    )
+    parser.add_argument(
+        "--hpo-stage",
+        choices=("stage1", "stage2"),
+        default="stage1",
+        help="Target stage when --stage hpo (default: stage1).",
+    )
+    parser.add_argument(
+        "--n-trials",
+        type=int,
+        default=None,
+        help="Override Optuna trial count when --stage hpo.",
+    )
+    parser.add_argument(
+        "--mlflow-tracking-uri",
+        default=None,
+        help="Optional MLflow tracking server URI.",
+    )
+    parser.add_argument(
+        "--override",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Repeatable config override forwarded to Stage 1/2.",
     )
     parser.add_argument("--project", required=True, help="GCP project ID.")
     parser.add_argument(
@@ -335,10 +466,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         experiment_dir=args.experiment_dir,
         dataset_filename=args.dataset_filename,
         service_account=args.service_account,
+        gpu_profile=args.gpu_profile,
         machine_type=args.machine_type,
         accelerator_type=args.accelerator_type,
         accelerator_count=args.accelerator_count,
         tensorboard=args.tensorboard,
+        mlflow_tracking_uri=args.mlflow_tracking_uri,
+        overrides=args.override,
+        hpo_stage=args.hpo_stage,
+        n_trials=args.n_trials,
         spot=args.spot,
         timeout=args.timeout,
         log_level=args.log_level or "INFO",

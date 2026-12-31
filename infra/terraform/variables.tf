@@ -119,6 +119,17 @@ variable "subnet_cidr" {
 # ---------------------------------------------------------------------------
 # GCE Compute VMs (Stage 1 GPU & Stage 2 CPU)
 # ---------------------------------------------------------------------------
+variable "gpu_profile" {
+  description = "Stage 1 GPU VM sizing preset (t4, l4, a100_40gb, a100_80gb, or custom)."
+  type        = string
+  default     = "t4"
+
+  validation {
+    condition     = contains(["t4", "l4", "a100_40gb", "a100_80gb", "custom"], var.gpu_profile)
+    error_message = "gpu_profile must be one of: t4, l4, a100_40gb, a100_80gb, custom."
+  }
+}
+
 variable "gpu_vm_machine_type" {
   description = "Machine type for the Stage 1 GPU GCE VM."
   type        = string
@@ -157,7 +168,7 @@ variable "gpu_vm_boot_disk_gb" {
 variable "gpu_vm_data_disk_gb" {
   description = "Attached scratch pd-balanced disk size (GB) for the Stage 1 GPU VM."
   type        = number
-  default     = 200
+  default     = 300
 }
 
 variable "cpu_vm_machine_type" {
@@ -248,4 +259,19 @@ variable "monthly_budget_amount_usd" {
   description = "Monthly project budget alert threshold amount in USD."
   type        = number
   default     = 100
+}
+
+# ---------------------------------------------------------------------------
+# Optional MLflow tracking server (Cloud Run, $0 idle cost when disabled)
+# ---------------------------------------------------------------------------
+variable "enable_mlflow_server" {
+  description = "Provision an internal-only Cloud Run MLflow tracking server backed by GCS artifacts."
+  type        = bool
+  default     = false
+}
+
+variable "mlflow_image" {
+  description = "Container image URI for the optional Cloud Run MLflow tracking server."
+  type        = string
+  default     = "ghcr.io/mlflow/mlflow:v2.19.0"
 }

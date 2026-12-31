@@ -2,8 +2,8 @@
 
 Modular Terraform (`>= 1.6`, `google` / `google-beta` `~> 6.0`) for provisioning the full GCP environment behind the two-stage CompCars workflow:
 
-- **Stage 1 (GPU)**: Fine-tuning and embedding extraction (`n1-standard-4` + `nvidia-tesla-t4` or Vertex AI CustomJob).
-- **Stage 2 (CPU)**: Dimensionality reduction and clustering (`c4-standard-16` with `hyperdisk-balanced` or Vertex AI CustomJob).
+- **Stage 1 (GPU)**: Fine-tuning, SSL, Re-ID, HPO, and embedding extraction (`gpu_profile` presets: `t4`, `l4`, `a100_40gb`, `a100_80gb`, or `custom`; Vertex AI CustomJob).
+- **Stage 2 (CPU)**: Dimensionality reduction, graph/FINCH clustering, and forensic CBIR (`c4-standard-16` with `hyperdisk-balanced` or Vertex AI CustomJob).
 
 ## Modules
 
@@ -14,8 +14,9 @@ Modular Terraform (`>= 1.6`, `google` / `google-beta` `~> 6.0`) for provisioning
 | `modules/storage` | Three GCS buckets (`data`, `artifacts` with versioning, `vertex-staging` with lifecycle rules), uniform access & public access prevention. |
 | `modules/artifact_registry` | Docker repository with cleanup policies (keep recent tagged, delete stale untagged). |
 | `modules/iam` | Least-privilege service accounts for `workload` (VMs & Vertex jobs), `workbench`, and optional `cicd`. |
-| `modules/compute_vms` | Toggleable GCE GPU VM and CPU VM (Spot enabled by default), Shielded VM config, startup script installing Docker & `gcsfuse` mounts under `/gcs/<bucket>`. |
+| `modules/compute_vms` | Toggleable GCE GPU VM (`gpu_profile` presets `t4`/`l4`/`a100_40gb`/`a100_80gb`/`custom` with conditional `guest_accelerator`) and CPU VM (Spot enabled by default), Shielded VM config, startup script installing Docker & `gcsfuse` mounts under `/gcs/<bucket>`. |
 | `modules/vertex_ai` | Toggleable managed Vertex AI TensorBoard and Vertex AI Workbench notebook instance (private IP). |
+| `modules/mlflow` | Optional internal-only Cloud Run MLflow tracking server (`enable_mlflow_server = false` by default, `$0` idle cost, GCS artifact root). |
 
 ## Prerequisites
 
@@ -60,7 +61,7 @@ From the repository root:
 ```bash
 export GCP_PROJECT_ID="your-gcp-project-id"
 export GCP_REGION="us-central1"
-./scripts/cloud/build_and_push.sh --target all --tag 2.2.0
+./scripts/cloud/build_and_push.sh --target all --tag 4.0.0
 ```
 
 ### 5. Connect to GCE VMs via IAP
@@ -82,9 +83,10 @@ Inspect ready-to-use values via `terraform output submit_vertex_job_hints`, then
 # Dry-run Stage 1 (GPU) spec
 python scripts/cloud/submit_vertex_job.py \
   --stage stage1 \
+  --gpu-profile l4 \
   --project YOUR_PROJECT_ID \
   --region us-central1 \
-  --image-uri us-central1-docker.pkg.dev/YOUR_PROJECT_ID/compcars-dev-docker/compcars-gpu:2.2.0 \
+  --image-uri us-central1-docker.pkg.dev/YOUR_PROJECT_ID/compcars-dev-docker/compcars-gpu:4.0.0 \
   --data-bucket compcars-dev-YOUR_PROJECT_ID-data \
   --artifacts-bucket compcars-dev-YOUR_PROJECT_ID-artifacts \
   --experiment-name resnet50_classification \

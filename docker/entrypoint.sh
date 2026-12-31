@@ -42,7 +42,7 @@ if [[ -n "${GCS_OUTPUT_URI:-}" ]]; then
 fi
 
 if [[ $# -eq 0 ]]; then
-    echo "Usage: entrypoint.sh {finetuning|embeddings|<command>} [args...]" >&2
+    echo "Usage: entrypoint.sh {finetuning|embeddings|hpo|<command>} [args...]" >&2
     exit 1
 fi
 
@@ -55,6 +55,9 @@ case "${subcommand}" in
         ;;
     embeddings)
         python -m scripts.pipeline.embeddings "$@"
+        ;;
+    hpo)
+        python -m scripts.pipeline.hpo "$@"
         ;;
     *)
         "${subcommand}" "$@"

@@ -88,16 +88,22 @@ output "vertex_workbench_proxy_uri" {
   value       = module.vertex_ai.workbench_proxy_uri
 }
 
+output "mlflow_tracking_uri" {
+  description = "Cloud Run MLflow tracking server URI (null if disabled)."
+  value       = module.mlflow.mlflow_tracking_uri
+}
+
 output "submit_vertex_job_hints" {
   description = "Reference values for scripts/cloud/submit_vertex_job.py."
   value = {
-    project          = var.project_id
-    region           = var.region
-    data_bucket      = module.storage.data_bucket_name
-    artifacts_bucket = module.storage.artifacts_bucket_name
-    service_account  = module.iam.workload_sa_email
-    gpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-gpu:3.2.0"
-    cpu_image_uri    = "${module.artifact_registry.repository_url}/compcars-cpu:3.2.0"
-    tensorboard      = module.vertex_ai.tensorboard_name
+    project             = var.project_id
+    region              = var.region
+    data_bucket         = module.storage.data_bucket_name
+    artifacts_bucket    = module.storage.artifacts_bucket_name
+    service_account     = module.iam.workload_sa_email
+    gpu_image_uri       = "${module.artifact_registry.repository_url}/compcars-gpu:4.0.0"
+    cpu_image_uri       = "${module.artifact_registry.repository_url}/compcars-cpu:4.0.0"
+    tensorboard         = module.vertex_ai.tensorboard_name
+    mlflow_tracking_uri = module.mlflow.mlflow_tracking_uri
   }
 }

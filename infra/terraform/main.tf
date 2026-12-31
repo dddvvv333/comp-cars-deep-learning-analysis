@@ -71,12 +71,12 @@ module "compute_vms" {
   vm_schedule_time_zone = var.vm_schedule_time_zone
 
   enable_gpu_vm            = var.enable_gpu_vm
-  gpu_vm_machine_type      = var.gpu_vm_machine_type
-  gpu_vm_accelerator_type  = var.gpu_vm_accelerator_type
-  gpu_vm_accelerator_count = var.gpu_vm_accelerator_count
+  gpu_vm_machine_type      = local.resolved_gpu_machine_type
+  gpu_vm_accelerator_type  = local.resolved_gpu_accelerator_type
+  gpu_vm_accelerator_count = local.resolved_gpu_accelerator_count
   gpu_vm_spot              = var.gpu_vm_spot
   gpu_vm_boot_disk_gb      = var.gpu_vm_boot_disk_gb
-  gpu_vm_data_disk_gb      = var.gpu_vm_data_disk_gb
+  gpu_vm_data_disk_gb      = local.resolved_gpu_data_disk_gb
 
   enable_cpu_vm       = var.enable_cpu_vm
   cpu_vm_machine_type = var.cpu_vm_machine_type
@@ -121,4 +121,19 @@ module "finops" {
   name_prefix               = local.name_prefix
   billing_account_id        = var.billing_account_id
   monthly_budget_amount_usd = var.monthly_budget_amount_usd
+}
+
+module "mlflow" {
+  source = "./modules/mlflow"
+
+  project_id            = var.project_id
+  region                = var.region
+  name_prefix           = local.name_prefix
+  enable_mlflow_server  = var.enable_mlflow_server
+  mlflow_image          = var.mlflow_image
+  service_account_email = module.iam.workload_sa_email
+  artifacts_bucket_name = module.storage.artifacts_bucket_name
+  labels                = local.common_labels
+
+  depends_on = [module.apis, module.storage, module.iam]
 }

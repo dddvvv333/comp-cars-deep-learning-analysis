@@ -83,7 +83,7 @@ variable "gpu_vm_boot_disk_gb" {
 variable "gpu_vm_data_disk_gb" {
   description = "GPU VM attached scratch disk size in GB (0 to skip)."
   type        = number
-  default     = 200
+  default     = 300
 }
 
 variable "enable_cpu_vm" {
@@ -149,6 +149,14 @@ variable "labels" {
 locals {
   # C4 machine series requires hyperdisk-balanced (pd-balanced is unsupported).
   cpu_disk_type = startswith(var.cpu_vm_machine_type, "c4-") ? "hyperdisk-balanced" : "pd-balanced"
+
+  # Machine families with built-in GPUs reject an explicit guest_accelerator block.
+  gpu_has_builtin_accelerator = (
+    startswith(var.gpu_vm_machine_type, "g2-") ||
+    startswith(var.gpu_vm_machine_type, "a2-") ||
+    startswith(var.gpu_vm_machine_type, "a3-")
+  )
+  attach_guest_accelerator = !local.gpu_has_builtin_accelerator && var.gpu_vm_accelerator_type != "" && var.gpu_vm_accelerator_count > 0
 }
 
 resource "google_compute_resource_policy" "auto_stop" {
@@ -207,9 +215,12 @@ resource "google_compute_instance" "gpu_vm" {
     }
   }
 
-  guest_accelerator {
-    type  = var.gpu_vm_accelerator_type
-    count = var.gpu_vm_accelerator_count
+  dynamic "guest_accelerator" {
+    for_each = local.attach_guest_accelerator ? [1] : []
+    content {
+      type  = var.gpu_vm_accelerator_type
+      count = var.gpu_vm_accelerator_count
+    }
   }
 
   network_interface {

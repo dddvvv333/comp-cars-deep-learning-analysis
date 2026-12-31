@@ -3,6 +3,29 @@
 All notable changes to this project are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [4.0.0] - 2026-12-31
+
+### Added
+- **Unified backbones, CNN+Transformer hybrids, LoRA/PEFT, SigLIP/SigLIP2 & MLflow tracking (Phase 1):**
+  - Added `src/models/backbone_factory.py` (`timm`, `torchvision`, HuggingFace DINOv2), `src/models/lora.py`, `src/models/hybrid_model.py`, `SigLIPLoss` in `src/models/metric_learning_losses.py`, and joint CLIP/SigLIP/SigLIP2 training with differential LRs.
+  - Added pluggable MLflow tracking sink in `src/utils/logging.py` and pinned extras (`train`, `manifold`, `tracking`, `explorer`) in `pyproject.toml` / `uv.lock`.
+- **Declarative YAML Optuna HPO & multimodal prompt engineering (Phase 2):**
+  - Added `src/hpo/` (`search_space.py`, `stage1_hpo.py`, `stage2_hpo.py`), `compcars-hpo` CLI (`scripts/pipeline/hpo.py`), and 11 exploration YAMLs under `configs/hpo/`.
+  - Added `src/data/prompt_engineering.py`, tabular vehicle attributes in `CarDataFrameMaker`, `MultiViewCLIPModel.encode_text_ensemble()`, and `scripts/evaluation/prompt_ablation.py`.
+- **Self-Supervised Learning on unlabeled vehicles (Phase 3):**
+  - Added `src/data/ssl_transforms.py`, `src/data/unlabeled_dataset.py`, `src/models/ssl_model.py` (SimCLR/BYOL/DINO), `load_backbone_checkpoint()`, and `objective="ssl"` warm-start transfer into Stage 1.
+- **Vehicle Re-ID heads, camera-aware dataset & invariance probe (Phase 4):**
+  - Added `src/models/reid_head.py` (`GeM2d`, `PartStripePool`, `BNNeckHead`, `CenterLoss`, `CompositeReIDLoss`), `src/data/reid_dataset.py`, `vehicle_id` granularity, `augmentation_profile` (`standard`, `detail_invariant`, `reid_preserving`), and PyTorch-free `src/evaluation/invariance_probe.py` (`compcars-report invariance-probe`).
+- **Manifold reducers, graph/FINCH clustering & forensic CBIR benchmark (Phase 5):**
+  - Added `none`, `densmap`, `spectral`, `pacmap`, and lazy-imported `trimap` reducers with topology metrics and runtime tracking in `DimensionalityReducer`.
+  - Added parameter-free `finch` and `igraph`/`leidenalg` `louvain`/`leiden` clustering with `hpo_mode` (`optuna` | `fast_heuristic` | `parameter_free`) in `ClusteringAnalyzer`.
+  - Added PyTorch-free `src/evaluation/retrieval_benchmark.py` (Recall@K, Precision@K, mAP, mAP@R, MRR, NDCG@K, CMC, cross-view retrieval, ROC-AUC/EER/TAR@FAR, alpha-QE, k-reciprocal re-ranking) and `compcars-report query-image`.
+- **GCP L4/A100 cloud scaling, optional MLflow Cloud Run & Vertex AI HPO (Phase 6):**
+  - Converted `guest_accelerator` in `infra/terraform/modules/compute_vms/main.tf` to a conditional `dynamic` block so `g2-*` (L4) and `a2-*`/`a3-*` (A100) provision without GCP API conflicts.
+  - Added `gpu_profile` presets (`t4`, `l4`, `a100_40gb`, `a100_80gb`, `custom`), larger default GPU scratch disks, and optional internal-only Cloud Run `infra/terraform/modules/mlflow/` (`enable_mlflow_server = false` by default).
+  - Extended `scripts/cloud/submit_vertex_job.py` and `scripts/cloud/submit_vertex_pipeline.py` with `--gpu-profile {t4,l4,a100}`, `--stage hpo`, `--mlflow-tracking-uri`, and `--override KEY=VALUE` forwarding.
+  - Updated `Dockerfile` to sync `train+tracking` in `gpu` stage and PyTorch-free `manifold+tracking` in `cpu` stage, and added `hpo` branch to `docker/entrypoint.sh`.
+
 ## [3.2.0] - 2026-12-23
 
 ### Added

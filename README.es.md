@@ -206,18 +206,27 @@ terraform init && terraform plan -out=tfplan && terraform apply tfplan
 
 # Construir y subir imágenes a Artifact Registry
 cd ../..
-GCP_PROJECT_ID=tu-proyecto ./scripts/cloud/build_and_push.sh --target all --tag 2.2.0
+GCP_PROJECT_ID=tu-proyecto ./scripts/cloud/build_and_push.sh --target all --tag 4.0.0
 
 # Simular (dry-run) un CustomJob de Vertex AI
 python scripts/cloud/submit_vertex_job.py \
   --stage stage1 \
+  --gpu-profile l4 \
   --project tu-proyecto \
   --region us-central1 \
-  --image-uri us-central1-docker.pkg.dev/tu-proyecto/compcars-dev-docker/compcars-gpu:2.2.0 \
+  --image-uri us-central1-docker.pkg.dev/tu-proyecto/compcars-dev-docker/compcars-gpu:4.0.0 \
   --data-bucket compcars-dev-tu-proyecto-data \
   --artifacts-bucket compcars-dev-tu-proyecto-artifacts \
   --spot --dry-run
 ```
+
+**Puntos de entrada CLI y explorador (`v4.0.0`):**
+
+- `compcars-train` — Etapa 1 (GPU): *fine-tuning*, SSL (SimCLR/BYOL/DINO), Re-ID (BNNeck/GeM/CenterLoss), arquitecturas híbridas CNN+Transformer, LoRA/PEFT y CLIP/SigLIP/SigLIP2 conjunto.
+- `compcars-cluster` — Etapa 2 (CPU, sin PyTorch): reducción (`none`, `pca`, `tsne`, `umap`, `densmap`, `spectral`, `pacmap`, `trimap` diferido), *clustering* (`finch`, `louvain`, `leiden`, `dbscan`, `hdbscan`, `optics`, `agglomerative`) y benchmark CBIR.
+- `compcars-hpo` — exploración Optuna declarativa vía YAML (`configs/hpo/*.yaml`) con soporte MLflow.
+- `compcars-report` — subcomandos `summarize`, `query`, `query-image` e `invariance-probe`.
+- `compcars-vertex` / `compcars-pipeline` / `compcars-gcs` — especificaciones Vertex AI (`--gpu-profile {t4,l4,a100}`, `--stage hpo`, `--mlflow-tracking-uri`, `--override`) y sincronización GCS.
 
 **Ejecución de pruebas:**
 
@@ -233,13 +242,13 @@ uv run pytest tests/
 - Los experimentos se basan en CompCars, cuyas imágenes provienen de Internet y pueden diferir de las capturadas por cámaras fijas en pórticos de autopistas.
 - La optimización de hiperparámetros del *clustering* utiliza las etiquetas reales (ARI y NMI) como parte de su función objetivo, y las etapas de reducción y *clustering* requieren búsquedas con Optuna para cada conjunto de *embeddings*.
 
-**Líneas de trabajo futuro:**
-- **Aprendizaje auto-supervisado (*Self-Supervised Learning*):** aprovechar grandes volúmenes de imágenes de vehículos sin etiquetar, disponibles en la web o en cámaras de seguridad.
-- **Sistemas de recuperación (*Content-Based Image Retrieval*):** evaluar los *embeddings* en búsqueda de vehículos similares, con aplicaciones en forense digital.
-- **Re-identificación a nivel de instancia:** distinguir vehículos específicos de un mismo modelo por detalles como adhesivos, daños o accesorios, o bien forzar la invarianza a ellos.
-- **Ingeniería de etiquetas textuales (*Prompt Engineering*):** estudiar el impacto de descripciones más ricas (año, tipo de carrocería, país de origen) en el ajuste de modelos multimodales.
-- **Nuevos algoritmos de reducción y *clustering*:** evaluar métodos que preserven mejor la topología local y global sin requerir búsquedas de hiperparámetros tan exhaustivas.
-- **Arquitecturas híbridas CNN-Transformer:** combinar la extracción de patrones locales de las convoluciones con la comprensión global de los Transformers.
+**Implementado en `v4.0.0` (antiguas líneas de trabajo futuro):**
+- **Aprendizaje auto-supervisado (*Self-Supervised Learning*):** preentrenamiento SimCLR/BYOL/DINO en imágenes sin etiquetar con transferencia *warm-start* (`src/models/ssl_model.py`).
+- **Sistemas de recuperación (*Content-Based Image Retrieval*):** benchmark CBIR forense sin PyTorch (Recall@K, Precision@K, mAP, mAP@R, MRR, NDCG@K, CMC, ROC-AUC/EER/TAR@FAR, alpha-QE, re-ranking k-recíproco) y `compcars-report query-image`.
+- **Re-identificación a nivel de instancia e invarianza:** `BNNeckHead`, `GeM2d`, `PartStripePool`, `CenterLoss`, granularidad `vehicle_id` y `compcars-report invariance-probe`.
+- **Ingeniería de etiquetas textuales (*Prompt Engineering*):** *presets* estructurados, metadatos tabulares, ensamble de texto y `scripts/evaluation/prompt_ablation.py`.
+- **Nuevos algoritmos de reducción y *clustering*:** `densmap`, `spectral`, `pacmap`, `trimap` diferido, `finch` libre de parámetros y `louvain`/`leiden` (`igraph`/`leidenalg`) con métricas de topología.
+- **Arquitecturas híbridas CNN-Transformer:** fábrica unificada (`src/models/backbone_factory.py`), `maxvit_t`, `coatnet_0` y modelo dual-branch ConvNeXt+DINOv2 (`src/models/hybrid_model.py`).
 
 ---
 

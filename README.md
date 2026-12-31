@@ -207,14 +207,15 @@ terraform init && terraform plan -out=tfplan && terraform apply tfplan
 
 # Build & push images to Artifact Registry
 cd ../..
-GCP_PROJECT_ID=your-project ./scripts/cloud/build_and_push.sh --target all --tag 3.2.0
+GCP_PROJECT_ID=your-project ./scripts/cloud/build_and_push.sh --target all --tag 4.0.0
 
 # Dry-run a Vertex AI CustomJob spec
 python scripts/cloud/submit_vertex_job.py \
   --stage stage1 \
+  --gpu-profile l4 \
   --project your-project \
   --region us-central1 \
-  --image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:3.2.0 \
+  --image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:4.0.0 \
   --data-bucket compcars-dev-your-project-data \
   --artifacts-bucket compcars-dev-your-project-artifacts \
   --spot --dry-run
@@ -223,19 +224,21 @@ python scripts/cloud/submit_vertex_job.py \
 compcars-pipeline \
   --project your-project \
   --region us-central1 \
-  --gpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:3.2.0 \
-  --cpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-cpu:3.2.0 \
+  --gpu-profile l4 \
+  --gpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-gpu:4.0.0 \
+  --cpu-image-uri us-central1-docker.pkg.dev/your-project/compcars-dev-docker/compcars-cpu:4.0.0 \
   --data-bucket compcars-dev-your-project-data \
   --artifacts-bucket compcars-dev-your-project-artifacts \
   --dry-run
 ```
 
-**CLI Entry Points & Interactive Explorer (`v3.2.0`):**
+**CLI Entry Points & Interactive Explorer (`v4.0.0`):**
 
-- `compcars-train` — Stage 1 (GPU) fine-tuning and `.npy` embedding export (supports `--override KEY=VALUE`, `--data-root`, `--stage-local-dir`, `--resume`).
-- `compcars-cluster` — Stage 2 (CPU) dimensionality reduction, clustering, and visualization (supports `--override KEY=VALUE`).
-- `compcars-report summarize` / `compcars-report query` — aggregate `results.json` into `summary.csv` + `report.md`, or query top-K similar vehicles (optional FAISS backend).
-- `compcars-vertex` / `compcars-pipeline` / `compcars-gcs` — Vertex AI job/pipeline specs and GCS sync CLI.
+- `compcars-train` — Stage 1 (GPU) fine-tuning, SSL (SimCLR/BYOL/DINO), Re-ID (BNNeck/GeM/CenterLoss), hybrid CNN+Transformer, LoRA/PEFT, joint CLIP/SigLIP/SigLIP2 training, and `.npy` embedding export (supports `--override KEY=VALUE`, `--data-root`, `--stage-local-dir`, `--resume`).
+- `compcars-cluster` — Stage 2 (CPU, PyTorch-free) dimensionality reduction (`none`, `pca`, `tsne`, `umap`, `densmap`, `spectral`, `pacmap`, lazy `trimap`), graph/parameter-free clustering (`finch`, `louvain`, `leiden`, `dbscan`, `hdbscan`, `optics`, `agglomerative`), topology preservation metrics, forensic CBIR benchmarking, and visualization (supports `--override KEY=VALUE`).
+- `compcars-hpo` — declarative YAML-driven Optuna HPO across Stage 1 and Stage 2 (`configs/hpo/*.yaml`) with optional MLflow tracking.
+- `compcars-report summarize` / `compcars-report query` / `compcars-report query-image` / `compcars-report invariance-probe` — aggregate `results.json` into `summary.csv` + `report.md`, run CBIR similarity queries, or probe Re-ID vs. detail invariance.
+- `compcars-vertex` / `compcars-pipeline` / `compcars-gcs` — Vertex AI job/pipeline specs (with `--gpu-profile {t4,l4,a100}`, `--stage hpo`, `--mlflow-tracking-uri`, `--override`) and GCS sync CLI.
 - `streamlit run app/explorer.py` — interactive leaderboard, 2-D/3-D Plotly cluster explorer, and similarity retrieval with image thumbnails.
 
 **Running tests:**
@@ -252,12 +255,12 @@ uv run pytest tests/
 - The experiments are based on CompCars, whose images come from the Internet and may differ from those captured by fixed cameras on highway gantries.
 - Clustering hyperparameter optimization uses the ground-truth labels (ARI and NMI) as part of its objective function, and the reduction and clustering stages require Optuna searches for each set of *embeddings*.
 
-**Future work:**
-- **Self-Supervised Learning:** leverage large volumes of unlabeled vehicle images available on the web or from security cameras.
-- **Content-Based Image Retrieval:** evaluate the *embeddings* on similar-vehicle search, with applications in digital forensics.
-- **Instance-level re-identification:** distinguish specific vehicles of the same model by details such as stickers, damage or accessories, or alternatively enforce invariance to them.
-- **Text label engineering (*Prompt Engineering*):** study the impact of richer descriptions (year, body type, country of origin) on fine-tuning multimodal models.
-- **New reduction and clustering algorithms:** evaluate methods that better preserve local and global topology without requiring such exhaustive hyperparameter searches.
+**Implemented in `v4.0.0` (former thesis future-work pillars):**
+- **Self-Supervised Learning:** SimCLR/BYOL/DINO pretraining on unlabeled vehicle images with warm-start transfer (`src/models/ssl_model.py`).
+- **Content-Based Image Retrieval:** PyTorch-free forensic CBIR benchmark (Recall@K, Precision@K, mAP, mAP@R, MRR, NDCG@K, CMC, ROC-AUC/EER/TAR@FAR, alpha-QE, k-reciprocal re-ranking) and `compcars-report query-image`.
+- **Instance-level re-identification & invariance:** `BNNeckHead`, `GeM2d`, `PartStripePool`, `CenterLoss`, `vehicle_id` granularity, and `compcars-report invariance-probe`.
+- **Text label engineering (*Prompt Engineering*):** structured prompt presets, tabular vehicle metadata, text ensembling, and `scripts/evaluation/prompt_ablation.py`.
+- **New reduction and clustering algorithms:** `densmap`, `spectral`, `pacmap`, lazy `trimap`, parameter-free `finch`, and `igraph`/`leidenalg` `louvain`/`leiden` clustering with topology metrics.
 - **Hybrid CNN-Transformer architectures:** combine the local pattern extraction of convolutions with the global understanding of Transformers.
 
 ---

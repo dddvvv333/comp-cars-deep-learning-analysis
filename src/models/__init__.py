@@ -67,5 +67,5 @@ __all__ = [
     "parse_backbone_spec",
 ]
 
-__version__ = "3.2.0"
+__version__ = "4.0.0"
 __author__ = "Diego Vega"

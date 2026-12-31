@@ -48,7 +48,7 @@ COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY configs/ ./configs/
 
-RUN uv sync --frozen --extra train --no-dev \
+RUN uv sync --frozen --extra train --extra tracking --no-dev \
     && chown -R appuser:appuser /app
 
 USER appuser
@@ -57,7 +57,7 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["finetuning", "--help"]
 
 # ---------------------------------------------------------------------------
-# Stage 2 (CPU): Lean CPU-only PyTorch wheels (skips multi-GB CUDA packages)
+# Stage 2 (CPU): PyTorch-free runtime with manifold + tracking extras
 # ---------------------------------------------------------------------------
 FROM base AS cpu
 
@@ -66,7 +66,7 @@ COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY configs/ ./configs/
 
-RUN uv sync --frozen --no-dev \
+RUN uv sync --frozen --extra manifold --extra tracking --no-dev \
     && chown -R appuser:appuser /app
 
 USER appuser
@@ -81,7 +81,7 @@ FROM gpu AS dev
 
 USER root
 
-RUN uv sync --frozen --extra train \
+RUN uv sync --frozen --extra train --extra manifold --extra tracking \
     && chown -R appuser:appuser /app
 
 USER appuser
