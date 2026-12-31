@@ -37,6 +37,7 @@ _VALID_OBJECTIVES: frozenset[str] = frozenset(
         "val_recall@1",
         "val_recall@5",
         "val_loss",
+        "train_loss",
         "val_accuracy",
         "composite_recall",
     }

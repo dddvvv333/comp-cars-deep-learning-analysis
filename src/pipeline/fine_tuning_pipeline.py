@@ -51,6 +51,17 @@ from src.config.defaults import (
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
     DEFAULT_SPLIT_STRATEGY,
+    DEFAULT_SSL_CENTER_MOMENTUM,
+    DEFAULT_SSL_EMA_MOMENTUM,
+    DEFAULT_SSL_HIDDEN_DIM,
+    DEFAULT_SSL_LOCAL_CROPS,
+    DEFAULT_SSL_LOCAL_SIZE,
+    DEFAULT_SSL_METHOD,
+    DEFAULT_SSL_OUT_DIM,
+    DEFAULT_SSL_PROJ_DIM,
+    DEFAULT_SSL_STUDENT_TEMP,
+    DEFAULT_SSL_TEACHER_TEMP,
+    DEFAULT_SSL_TEMPERATURE,
     DEFAULT_TRAIN_PROMPT_PRESET,
     DEFAULT_USE_AMP,
     DEFAULT_USE_AUGMENT,
@@ -64,6 +75,7 @@ from src.config.defaults import (
 )
 from src.data.car_dataset import create_car_dataset
 from src.data.transforms import create_standard_transform
+from src.models.backbone_factory import load_backbone_checkpoint
 from src.models.clip_model import create_clip_model
 from src.models.hybrid_model import create_hybrid_model
 from src.models.metric_learning_losses import create_metric_learning_loss
@@ -365,6 +377,13 @@ class FineTuningPipeline:
                 ),
                 **lora_kwargs,
             )
+
+        pretrained_ckpt = self.config.get("pretrained_checkpoint")
+        if pretrained_ckpt and self.model_type == "vision":
+            load_info = load_backbone_checkpoint(
+                self.model.model, pretrained_ckpt, strict=False
+            )
+            self.results["pretrained_checkpoint"] = load_info
 
         if self.config.get("compile_model", False) and hasattr(torch, "compile"):
             self.model.model = torch.compile(self.model.model)
@@ -1036,6 +1055,183 @@ class FineTuningPipeline:
         logger.info(f"Results saved to directory: {experiment_dir}")
         return experiment_dir
 
+    def _run_ssl_pipeline(
+        self,
+        save_dir: Path,
+        *,
+        metric_logger: MetricLogger | None = None,
+        epoch_callback: Callable[[int, dict[str, float]], None] | None = None,
+    ) -> dict[str, Any]:
+        """Run self-supervised pretraining and optionally extract embeddings."""
+        from src.data.ssl_transforms import create_ssl_transform
+        from src.data.unlabeled_dataset import create_unlabeled_dataloader
+        from src.models.ssl_model import create_ssl_model
+
+        save_dir.mkdir(parents=True, exist_ok=True)
+        ssl_method = str(self.config.get("ssl_method", DEFAULT_SSL_METHOD))
+        image_size = tuple(self.config.get("image_size", DEFAULT_RESIZE))
+        grayscale = bool(self.config.get("grayscale", DEFAULT_GRAYSCALE))
+        transform = create_ssl_transform(
+            method=ssl_method,
+            image_size=image_size,
+            grayscale=grayscale,
+            n_local_crops=int(
+                self.config.get("ssl_local_crops", DEFAULT_SSL_LOCAL_CROPS)
+            ),
+            local_size=int(self.config.get("ssl_local_size", DEFAULT_SSL_LOCAL_SIZE)),
+        )
+
+        unlabeled_dir = self.config.get("unlabeled_data_dir")
+        data_root = self.config.get("data_root")
+        use_bbox = bool(self.config.get("use_bbox", DEFAULT_USE_BBOX))
+        batch_size = int(self.config.get("batch_size", DEFAULT_BATCH_SIZE))
+        num_workers = int(self.config.get("num_workers", DEFAULT_NUM_WORKERS))
+        pin_memory = bool(self.config.get("pin_memory", DEFAULT_PIN_MEMORY))
+
+        dataloader = create_unlabeled_dataloader(
+            image_dir=unlabeled_dir if unlabeled_dir else None,
+            df=None if unlabeled_dir else self.df,
+            transform=transform,
+            data_root=data_root,
+            use_bbox=use_bbox,
+            batch_size=batch_size,
+            num_workers=num_workers,
+            pin_memory=pin_memory,
+        )
+
+        model_name = str(self.config.get("model_name", DEFAULT_MODEL_NAME))
+        ssl_model = create_ssl_model(
+            model_name=model_name,
+            ssl_method=ssl_method,
+            weights=self.config.get("weights", DEFAULT_WEIGHTS),
+            pooling=str(self.config.get("pooling", "cls")),
+            device=torch.device(self.config.get("device", "cpu")),
+            proj_dim=int(self.config.get("ssl_proj_dim", DEFAULT_SSL_PROJ_DIM)),
+            hidden_dim=int(self.config.get("ssl_hidden_dim", DEFAULT_SSL_HIDDEN_DIM)),
+            temperature=float(
+                self.config.get("ssl_temperature", DEFAULT_SSL_TEMPERATURE)
+            ),
+            ema_momentum=float(
+                self.config.get("ssl_ema_momentum", DEFAULT_SSL_EMA_MOMENTUM)
+            ),
+            out_dim=int(self.config.get("ssl_out_dim", DEFAULT_SSL_OUT_DIM)),
+            student_temp=float(
+                self.config.get("ssl_student_temp", DEFAULT_SSL_STUDENT_TEMP)
+            ),
+            teacher_temp=float(
+                self.config.get("ssl_teacher_temp", DEFAULT_SSL_TEACHER_TEMP)
+            ),
+            center_momentum=float(
+                self.config.get("ssl_center_momentum", DEFAULT_SSL_CENTER_MOMENTUM)
+            ),
+        )
+        self.model = ssl_model
+
+        checkpoint_dir = self._resolve_checkpoint_dir(save_dir)
+        history = ssl_model.train_ssl(
+            dataloader,
+            epochs=int(self.config.get("finetune_epochs", DEFAULT_FINETUNE_EPOCHS)),
+            lr=float(self.config.get("finetune_backbone_lr", DEFAULT_BACKBONE_LR)),
+            weight_decay=float(
+                self.config.get("finetune_optimizer_weight_decay", DEFAULT_WEIGHT_DECAY)
+            ),
+            warmup_epochs=int(self.config.get("warmup_epochs", DEFAULT_WARMUP_EPOCHS)),
+            use_amp=bool(self.config.get("use_amp", DEFAULT_USE_AMP)),
+            amp_dtype=str(self.config.get("amp_dtype", "float16")),
+            gradient_clip_value=self.config.get(
+                "gradient_clip_value", DEFAULT_GRADIENT_CLIP_VALUE
+            ),
+            checkpoint_dir=checkpoint_dir,
+            resume_from=self.config.get("resume_from"),
+            epoch_callback=epoch_callback,
+        )
+
+        backbone_path = ssl_model.save_backbone(save_dir / "ssl_backbone.pth")
+        if metric_logger is not None:
+            metric_logger.log_artifact(backbone_path)
+
+        best_loss = float(history["best_loss"])
+        self.results["finetuning"] = {"training_history": history}
+        self.results["finetuned"] = {
+            "evaluation": {"train_loss": best_loss, "val_loss": best_loss},
+            "ssl_backbone_path": str(backbone_path),
+        }
+        self.results["summary"] = {
+            "metric_name": "train_loss",
+            "best_loss": best_loss,
+            "best_epoch": int(history["best_epoch"]),
+            "objective": "ssl",
+            "ssl_method": ssl_method,
+        }
+
+        # Optional zero-label embedding export when a labeled CompCars DF is provided
+        if self.df is not None and not self.df.empty and "make" in self.df.columns:
+            try:
+                self.create_dataset()
+                if self.dataset_dict is not None:
+                    val_emb = ssl_model.extract_embeddings(
+                        self.dataset_dict["val_loader"]
+                    )
+                    np.save(
+                        save_dir / "finetuned_embeddings.npy",
+                        to_numpy(val_emb, np.float32),
+                    )
+                    dataset_obj = self.dataset_dict["dataset"]
+                    split_meta = dataset_obj.get_split_metadata("val")
+                    np.save(save_dir / "labels.npy", split_meta["labels"])
+                    safe_json_dump(
+                        {
+                            "split": split_meta["split"],
+                            "class_names": split_meta["class_names"],
+                            "samples": split_meta["samples"],
+                        },
+                        save_dir / "split_metadata.json",
+                    )
+                    self.results["finetuned"]["embeddings_shape"] = list(val_emb.shape)
+                    extract_test = bool(
+                        self.config.get(
+                            "extract_test_embeddings", DEFAULT_EXTRACT_TEST_EMBEDDINGS
+                        )
+                    )
+                    if extract_test and len(dataset_obj.test_samples) > 0:
+                        test_emb = ssl_model.extract_embeddings(
+                            self.dataset_dict["test_loader"]
+                        )
+                        np.save(
+                            save_dir / "finetuned_test_embeddings.npy",
+                            to_numpy(test_emb, np.float32),
+                        )
+                        test_meta = dataset_obj.get_split_metadata("test")
+                        np.save(save_dir / "test_labels.npy", test_meta["labels"])
+                        safe_json_dump(
+                            {
+                                "split": test_meta["split"],
+                                "class_names": test_meta["class_names"],
+                                "samples": test_meta["samples"],
+                                "includes_oneshot": bool(
+                                    dataset_obj.include_oneshot_in_test
+                                ),
+                            },
+                            save_dir / "test_split_metadata.json",
+                        )
+                        self.results["finetuned"]["test_embeddings_shape"] = list(
+                            test_emb.shape
+                        )
+            except Exception as exc:
+                logger.warning(
+                    "Skipping optional SSL embedding extraction on labeled DF: %s",
+                    exc,
+                )
+
+        safe_json_dump(self.config, save_dir / "config.json")
+        self.results["end_time"] = datetime.now().isoformat()
+        safe_json_dump(self.results, save_dir / "results.json")
+        if metric_logger is not None:
+            metric_logger.log_summary(self.results["summary"])
+            metric_logger.log_artifact(save_dir / "results.json")
+        self.results["saved_to"] = str(save_dir)
+        return self.results
+
     def run_full_pipeline(
         self,
         save_dir: str | Path = "results",
@@ -1084,6 +1280,10 @@ class FineTuningPipeline:
             logger.info(f"Starting full pipeline: {self.experiment_name}")
             metric_logger.log_hyperparams(self.config)
             try:
+                if str(self.config.get("objective", "")).lower() == "ssl":
+                    return self._run_ssl_pipeline(
+                        experiment_dir, metric_logger=metric_logger
+                    )
                 checkpoint_dir = self._resolve_checkpoint_dir(experiment_dir)
                 self.create_dataset()
                 self.create_model()

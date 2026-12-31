@@ -9,6 +9,8 @@ and optional spatial/patch tokens.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -25,6 +27,7 @@ __all__ = [
     "TimmVisionBackbone",
     "TorchvisionBackboneWrapper",
     "build_vision_backbone",
+    "load_backbone_checkpoint",
     "parse_backbone_spec",
 ]
 
@@ -471,3 +474,62 @@ def build_vision_backbone(
         raise BackboneFactoryError(
             f"Failed to initialize timm backbone '{resolved_name}': {exc}"
         ) from exc
+
+
+def load_backbone_checkpoint(
+    backbone: nn.Module,
+    checkpoint_path: str | Path,
+    strict: bool = False,
+) -> dict[str, Any]:
+    """Load pretrained (e.g., SSL) weights into a vision backbone module.
+
+    Accepts either a structured checkpoint dictionary containing
+    ``"backbone_state_dict"`` or a raw PyTorch state dict.
+
+    Args:
+        backbone: Target ``nn.Module`` backbone to load weights into.
+        checkpoint_path: Path to the ``.pth`` checkpoint file.
+        strict: Whether to enforce exact key matching in ``load_state_dict``.
+
+    Returns:
+        Metadata dictionary describing the loaded checkpoint and key mismatches.
+
+    Raises:
+        FileNotFoundError: If ``checkpoint_path`` does not exist.
+        BackboneFactoryError: If the checkpoint payload is invalid.
+    """
+    path = Path(checkpoint_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Backbone checkpoint not found: {path}")
+
+    ckpt = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(ckpt, dict):
+        raise BackboneFactoryError(
+            f"Expected dict checkpoint at '{path}', got {type(ckpt).__name__}."
+        )
+
+    raw_state = ckpt.get("backbone_state_dict", ckpt)
+    if not isinstance(raw_state, dict):
+        raise BackboneFactoryError(
+            f"Invalid 'backbone_state_dict' in checkpoint '{path}'."
+        )
+
+    incompatible = backbone.load_state_dict(raw_state, strict=strict)
+    missing = list(incompatible.missing_keys)
+    unexpected = list(incompatible.unexpected_keys)
+    if missing or unexpected:
+        logger.warning(
+            "Loaded backbone checkpoint '%s' with %d missing and %d unexpected keys",
+            path,
+            len(missing),
+            len(unexpected),
+        )
+    else:
+        logger.info("Loaded backbone checkpoint '%s' (all keys matched)", path)
+
+    return {
+        "checkpoint_path": str(path),
+        "missing_keys": missing,
+        "unexpected_keys": unexpected,
+        "ssl_method": ckpt.get("ssl_method"),
+    }

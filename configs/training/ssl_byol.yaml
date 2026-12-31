@@ -1,0 +1,35 @@
+# Self-supervised pretraining config: BYOL (EMA target, stable on 1x T4/L4)
+views: ["front"]
+class_granularity: "model+year"
+min_images: 5
+train_ratio: 0.7
+val_ratio: 0.15
+test_ratio: 0.15
+split_strategy: "stratified"
+dynamic_train_pairing: true
+extract_test_embeddings: true
+seed: 333
+image_size: [224, 224]
+grayscale: false
+use_bbox: true
+augment: true
+model_type: "vision"
+model_name: "tv:convnext_tiny"
+weights: "DEFAULT"
+objective: "ssl"
+ssl_method: "byol"
+ssl_proj_dim: 256
+ssl_hidden_dim: 512
+ssl_ema_momentum: 0.996
+batch_size: 64
+num_workers: 4
+pin_memory: true
+device: "cuda"
+finetune_epochs: 100
+finetune_backbone_lr: 3.0e-4
+finetune_optimizer_weight_decay: 1.0e-4
+warmup_epochs: 10
+gradient_clip_value: 1.0
+use_amp: true
+amp_dtype: "auto"
+mlflow_experiment_name: "compcars_ssl"

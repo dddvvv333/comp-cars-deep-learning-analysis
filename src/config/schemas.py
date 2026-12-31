@@ -62,6 +62,17 @@ from .defaults import (
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
     DEFAULT_SPLIT_STRATEGY,
+    DEFAULT_SSL_CENTER_MOMENTUM,
+    DEFAULT_SSL_EMA_MOMENTUM,
+    DEFAULT_SSL_HIDDEN_DIM,
+    DEFAULT_SSL_LOCAL_CROPS,
+    DEFAULT_SSL_LOCAL_SIZE,
+    DEFAULT_SSL_METHOD,
+    DEFAULT_SSL_OUT_DIM,
+    DEFAULT_SSL_PROJ_DIM,
+    DEFAULT_SSL_STUDENT_TEMP,
+    DEFAULT_SSL_TEACHER_TEMP,
+    DEFAULT_SSL_TEMPERATURE,
     DEFAULT_TEST_RATIO,
     DEFAULT_TRAIN_PROMPT_PRESET,
     DEFAULT_TRAIN_RATIO,
@@ -89,6 +100,7 @@ _VALID_OBJECTIVES: frozenset[str] = frozenset(
     {
         "classification",
         "metric_learning",
+        "ssl",
         "CLIP",
         "clip",
         "SIGLIP",
@@ -96,6 +108,7 @@ _VALID_OBJECTIVES: frozenset[str] = frozenset(
         "multimodal",
     }
 )
+_VALID_SSL_METHODS: frozenset[str] = frozenset({"simclr", "byol", "dino"})
 _VALID_AMP_DTYPES: frozenset[str] = frozenset({"float16", "bfloat16", "auto"})
 _VALID_REDUCER_METHODS: frozenset[str] = frozenset({"pca", "umap", "tsne"})
 _VALID_CLUSTERING_METHODS: frozenset[str] = frozenset(
@@ -304,6 +317,20 @@ class TrainingConfig:
     prompt_dropout_prob: float = DEFAULT_PROMPT_DROPOUT_PROB
     custom_prompt_template: str | None = None
     origin_map_path: str | None = None
+    # Self-supervised learning (SSL) & transfer settings
+    pretrained_checkpoint: str | None = None
+    unlabeled_data_dir: str | None = None
+    ssl_method: str = DEFAULT_SSL_METHOD
+    ssl_proj_dim: int = DEFAULT_SSL_PROJ_DIM
+    ssl_hidden_dim: int = DEFAULT_SSL_HIDDEN_DIM
+    ssl_temperature: float = DEFAULT_SSL_TEMPERATURE
+    ssl_ema_momentum: float = DEFAULT_SSL_EMA_MOMENTUM
+    ssl_local_crops: int = DEFAULT_SSL_LOCAL_CROPS
+    ssl_local_size: int = DEFAULT_SSL_LOCAL_SIZE
+    ssl_out_dim: int = DEFAULT_SSL_OUT_DIM
+    ssl_student_temp: float = DEFAULT_SSL_STUDENT_TEMP
+    ssl_teacher_temp: float = DEFAULT_SSL_TEACHER_TEMP
+    ssl_center_momentum: float = DEFAULT_SSL_CENTER_MOMENTUM
     # Tracking & paths
     mlflow_tracking_uri: str | None = None
     mlflow_experiment_name: str = DEFAULT_MLFLOW_EXPERIMENT_NAME
@@ -391,6 +418,31 @@ class TrainingConfig:
             )
         if not (0.0 <= self.prompt_dropout_prob <= 1.0):
             raise ConfigError("prompt_dropout_prob must be in [0, 1].")
+        if self.ssl_method not in _VALID_SSL_METHODS:
+            raise ConfigError(
+                f"Unsupported ssl_method '{self.ssl_method}'. "
+                f"Expected one of {sorted(_VALID_SSL_METHODS)}."
+            )
+        if self.ssl_proj_dim <= 0 or self.ssl_hidden_dim <= 0 or self.ssl_out_dim <= 0:
+            raise ConfigError(
+                "ssl_proj_dim, ssl_hidden_dim, and ssl_out_dim must be > 0."
+            )
+        if (
+            self.ssl_temperature <= 0
+            or self.ssl_student_temp <= 0
+            or self.ssl_teacher_temp <= 0
+        ):
+            raise ConfigError(
+                "ssl_temperature, ssl_student_temp, and ssl_teacher_temp must be > 0."
+            )
+        if not (0.0 <= self.ssl_ema_momentum < 1.0):
+            raise ConfigError("ssl_ema_momentum must be in [0, 1).")
+        if not (0.0 <= self.ssl_center_momentum < 1.0):
+            raise ConfigError("ssl_center_momentum must be in [0, 1).")
+        if self.ssl_local_crops < 1:
+            raise ConfigError("ssl_local_crops must be >= 1.")
+        if self.ssl_local_size <= 0:
+            raise ConfigError("ssl_local_size must be > 0.")
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -424,6 +476,8 @@ class TrainingConfig:
         props["embedding_mode"]["enum"] = sorted(_VALID_EMBEDDING_MODES)
         props["grad_accum_steps"]["minimum"] = 1
         props["lora_r"]["minimum"] = 1
+        props["ssl_method"]["enum"] = sorted(_VALID_SSL_METHODS)
+        props["ssl_local_crops"]["minimum"] = 1
         return schema
 
     def to_dict(self) -> dict[str, Any]:

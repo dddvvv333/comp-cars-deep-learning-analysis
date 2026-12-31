@@ -1,0 +1,63 @@
+study_name: "hpo_ssl_pretraining"
+stage: "stage1"
+direction: "minimize"
+objective_metric: "train_loss"
+n_trials: 18
+pruner:
+  type: "median"
+  n_startup_trials: 4
+  n_warmup_steps: 5
+mlflow_experiment_name: "compcars_hpo_ssl"
+
+base_config:
+  views: ["front"]
+  class_granularity: "model+year"
+  min_images: 5
+  train_ratio: 0.7
+  val_ratio: 0.15
+  test_ratio: 0.15
+  split_strategy: "stratified"
+  dynamic_train_pairing: true
+  extract_test_embeddings: true
+  seed: 333
+  image_size: [224, 224]
+  grayscale: false
+  use_bbox: true
+  augment: true
+  model_type: "vision"
+  model_name: "tv:convnext_tiny"
+  weights: "DEFAULT"
+  objective: "ssl"
+  batch_size: 64
+  num_workers: 4
+  pin_memory: true
+  device: "cuda"
+  finetune_epochs: 30
+  warmup_epochs: 5
+  gradient_clip_value: 1.0
+  use_amp: true
+  amp_dtype: "auto"
+
+search_space:
+  ssl_method:
+    type: "categorical"
+    choices: ["simclr", "byol", "dino"]
+  finetune_backbone_lr:
+    type: "logfloat"
+    low: 5.0e-5
+    high: 1.0e-3
+  ssl_proj_dim:
+    type: "categorical"
+    choices: [128, 256, 512]
+  ssl_temperature:
+    type: "logfloat"
+    low: 0.05
+    high: 0.5
+    when:
+      ssl_method: "simclr"
+  ssl_ema_momentum:
+    type: "float"
+    low: 0.95
+    high: 0.998
+    when:
+      ssl_method: ["byol", "dino"]
