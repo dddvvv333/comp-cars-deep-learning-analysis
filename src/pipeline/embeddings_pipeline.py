@@ -25,8 +25,10 @@ from src.clustering import (
 from src.config.defaults import (
     DEFAULT_CLUSTERING_METHODS,
     DEFAULT_CLUSTERING_TRIALS,
+    DEFAULT_EVALUATE_RETRIEVAL,
     DEFAULT_EVALUATE_TEST,
     DEFAULT_GENERATE_VISUALIZATIONS,
+    DEFAULT_HPO_MODE,
     DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ,
     DEFAULT_MIN_IMAGES,
     DEFAULT_MLFLOW_EXPERIMENT_NAME,
@@ -35,6 +37,8 @@ from src.config.defaults import (
     DEFAULT_REDUCER_BATCH_SIZE,
     DEFAULT_REDUCER_METHODS,
     DEFAULT_REDUCER_TRIALS,
+    DEFAULT_RETRIEVAL_ALPHA_QE,
+    DEFAULT_RETRIEVAL_RERANK,
     DEFAULT_SEED,
     DEFAULT_TEST_RATIO,
     DEFAULT_TRAIN_RATIO,
@@ -527,6 +531,8 @@ class EmbeddingsPipeline:
             "best_method": best_method,
             "best_params": best_red_params,
             "best_embeddings_shape": list(best_embeddings.shape),
+            "topology_metrics": dict(reducer.topology_metrics),
+            "runtimes": dict(reducer.runtimes),
         }
 
         clustering = ClusteringAnalyzer(
@@ -543,6 +549,7 @@ class EmbeddingsPipeline:
             optuna_n_jobs=optuna_n_jobs,
             optuna_storage=optuna_storage,
             search_spaces=search_spaces,
+            hpo_mode=str(self.config.get("hpo_mode", DEFAULT_HPO_MODE)),
         )
         clustering_results = clustering.cluster_all()
         if not clustering_results:
@@ -563,7 +570,56 @@ class EmbeddingsPipeline:
             "comparison_df": comparison_df.to_dict("records"),
             "best_method": best_clustering_method,
             "best_params": best_clu_params,
+            "runtimes": dict(clustering.runtimes),
         }
+
+        if bool(self.config.get("evaluate_retrieval", DEFAULT_EVALUATE_RETRIEVAL)):
+            from src.evaluation.retrieval_benchmark import run_retrieval_benchmark
+
+            use_rerank = bool(
+                self.config.get("retrieval_rerank", DEFAULT_RETRIEVAL_RERANK)
+            )
+            use_alpha_qe = bool(
+                self.config.get("retrieval_alpha_qe", DEFAULT_RETRIEVAL_ALPHA_QE)
+            )
+            retrieval_res = run_retrieval_benchmark(
+                embeddings,
+                labels,
+                use_alpha_qe=use_alpha_qe,
+                use_rerank=use_rerank,
+                seed=seed,
+            )
+            results["retrieval_evaluation"] = retrieval_res
+            ver = retrieval_res.get("verification", {})
+            log_metrics(
+                {
+                    "mAP": float(retrieval_res.get("mAP", 0.0)),
+                    "recall@1": float(retrieval_res.get("recall@1", 0.0)),
+                    "roc_auc": float(ver.get("roc_auc", 0.0)),
+                    "eer": float(ver.get("eer", 1.0)),
+                },
+                phase=f"retrieval/{phase}",
+                logger=logger,
+            )
+            test_emb_ret = (
+                self.baseline_test_embeddings
+                if phase == "baseline"
+                else self.finetuned_test_embeddings
+            )
+            if (
+                test_emb_ret is not None
+                and self.test_labels is not None
+                and len(test_emb_ret) == len(self.test_labels)
+                and len(test_emb_ret) >= 2
+            ):
+                test_ret = run_retrieval_benchmark(
+                    test_emb_ret,
+                    self.test_labels,
+                    use_alpha_qe=use_alpha_qe,
+                    use_rerank=use_rerank,
+                    seed=seed,
+                )
+                results["test_retrieval_evaluation"] = test_ret
 
         if bool(self.config.get("evaluate_test", DEFAULT_EVALUATE_TEST)):
             test_emb = (

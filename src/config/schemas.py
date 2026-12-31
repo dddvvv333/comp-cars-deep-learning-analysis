@@ -25,6 +25,7 @@ from .defaults import (
     DEFAULT_DYNAMIC_TRAIN_PAIRING,
     DEFAULT_EMBEDDING_MODE,
     DEFAULT_EVAL_PROMPT_PRESET,
+    DEFAULT_EVALUATE_RETRIEVAL,
     DEFAULT_EVALUATE_TEST,
     DEFAULT_EXTRACT_TEST_EMBEDDINGS,
     DEFAULT_FINETUNE_CRITERION,
@@ -37,6 +38,7 @@ from .defaults import (
     DEFAULT_GRADIENT_CLIP_VALUE,
     DEFAULT_GRAYSCALE,
     DEFAULT_HEAD_LR,
+    DEFAULT_HPO_MODE,
     DEFAULT_INVARIANCE_LOSS_WEIGHT,
     DEFAULT_K,
     DEFAULT_LORA_ALPHA,
@@ -66,6 +68,8 @@ from .defaults import (
     DEFAULT_REID_METRIC_WEIGHT,
     DEFAULT_REID_NUM_STRIPES,
     DEFAULT_RESIZE,
+    DEFAULT_RETRIEVAL_ALPHA_QE,
+    DEFAULT_RETRIEVAL_RERANK,
     DEFAULT_SCHEDULER_TYPE,
     DEFAULT_SEED,
     DEFAULT_SPLIT_STRATEGY,
@@ -121,9 +125,22 @@ _VALID_AUGMENTATION_PROFILES: frozenset[str] = frozenset(
     {"standard", "detail_invariant", "reid_preserving"}
 )
 _VALID_AMP_DTYPES: frozenset[str] = frozenset({"float16", "bfloat16", "auto"})
-_VALID_REDUCER_METHODS: frozenset[str] = frozenset({"pca", "umap", "tsne"})
+_VALID_REDUCER_METHODS: frozenset[str] = frozenset(
+    {"pca", "umap", "tsne", "densmap", "spectral", "none", "pacmap", "trimap"}
+)
 _VALID_CLUSTERING_METHODS: frozenset[str] = frozenset(
-    {"dbscan", "hdbscan", "optics", "agglomerative"}
+    {
+        "dbscan",
+        "hdbscan",
+        "optics",
+        "agglomerative",
+        "finch",
+        "louvain",
+        "leiden",
+    }
+)
+_VALID_HPO_MODES: frozenset[str] = frozenset(
+    {"optuna", "fast_heuristic", "parameter_free"}
 )
 _VALID_SPLIT_STRATEGIES: frozenset[str] = frozenset({"stratified", "global"})
 _VALID_FUSION_TYPES: frozenset[str] = frozenset(
@@ -554,6 +571,10 @@ class ClusteringConfig:
     n_clusters_to_visualize: int = DEFAULT_N_CLUSTERS_TO_VISUALIZE
     max_classes_per_cluster_viz: int = DEFAULT_MAX_CLASSES_PER_CLUSTER_VIZ
     evaluate_test: bool = DEFAULT_EVALUATE_TEST
+    hpo_mode: str = DEFAULT_HPO_MODE
+    evaluate_retrieval: bool = DEFAULT_EVALUATE_RETRIEVAL
+    retrieval_rerank: bool = DEFAULT_RETRIEVAL_RERANK
+    retrieval_alpha_qe: bool = DEFAULT_RETRIEVAL_ALPHA_QE
     search_spaces: dict[str, Any] | None = None
     mlflow_tracking_uri: str | None = None
     mlflow_experiment_name: str = DEFAULT_MLFLOW_EXPERIMENT_NAME
@@ -585,6 +606,11 @@ class ClusteringConfig:
             )
         if self.optuna_n_jobs < 1:
             raise ConfigError("optuna_n_jobs must be >= 1.")
+        if self.hpo_mode not in _VALID_HPO_MODES:
+            raise ConfigError(
+                f"Unsupported hpo_mode '{self.hpo_mode}'. "
+                f"Expected one of {sorted(_VALID_HPO_MODES)}."
+            )
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -615,6 +641,7 @@ class ClusteringConfig:
             "type": "string",
             "enum": sorted(_VALID_CLUSTERING_METHODS),
         }
+        props["hpo_mode"]["enum"] = sorted(_VALID_HPO_MODES)
         return schema
 
     def to_dict(self) -> dict[str, Any]:

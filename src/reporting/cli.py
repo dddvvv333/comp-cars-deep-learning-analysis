@@ -95,6 +95,38 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    q_img = subparsers.add_parser(
+        "query-image",
+        help="Embed a raw vehicle image and retrieve top-K forensic matches.",
+    )
+    q_img.add_argument(
+        "--experiment-dir",
+        required=True,
+        help="Stage 1/2 experiment directory with model.pth and embeddings.",
+    )
+    q_img.add_argument(
+        "--image",
+        required=True,
+        help="Path to the query vehicle image.",
+    )
+    q_img.add_argument(
+        "--top-k",
+        type=int,
+        default=5,
+        help="Number of nearest neighbors to return (default: 5).",
+    )
+    q_img.add_argument(
+        "--phase",
+        choices=("finetuned", "baseline"),
+        default="finetuned",
+        help="Embedding phase to search (default: finetuned).",
+    )
+    q_img.add_argument(
+        "--rerank",
+        action="store_true",
+        help="Apply k-reciprocal re-ranking over retrieved similarities.",
+    )
+
     return parser
 
 
@@ -132,6 +164,78 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "levels": sorted(report["granularity_hierarchy"].keys()),
             },
         )
+        return 0
+
+    if args.command == "query-image":
+        import json
+        from pathlib import Path
+
+        import numpy as np
+        import torch
+        from PIL import Image
+
+        from src.data.transforms import create_standard_transform
+        from src.evaluation.retrieval_benchmark import k_reciprocal_rerank
+        from src.models.backbone_factory import build_vision_backbone
+
+        exp_dir = Path(args.experiment_dir)
+        cfg_path = exp_dir / "config.json"
+        cfg = (
+            json.loads(cfg_path.read_text(encoding="utf-8"))
+            if cfg_path.exists()
+            else {}
+        )
+        model_name = str(cfg.get("model_name", "resnet50"))
+        image_size = tuple(cfg.get("image_size", (224, 224)))
+        grayscale = bool(cfg.get("grayscale", False))
+
+        backbone_res = build_vision_backbone(
+            model_name,
+            weights=None,
+            pooling=str(cfg.get("pooling", "cls")),
+        )
+        ckpt_path = exp_dir / "model.pth" / "vision_model.pth"
+        if ckpt_path.exists():
+            ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=True)
+            state = ckpt.get("model_state_dict", ckpt)
+            backbone_res.module.load_state_dict(state, strict=False)
+        backbone_res.module.eval()
+
+        tf = create_standard_transform(
+            size=(int(image_size[0]), int(image_size[1])),
+            grayscale=grayscale,
+            use_bbox=False,
+            augment=False,
+        )
+        with Image.open(args.image) as raw_img:
+            tensor = tf(raw_img.convert("RGB")).unsqueeze(0)
+        with torch.no_grad():
+            query_vec = backbone_res.module(tensor).cpu().numpy().astype(np.float32)
+
+        index = EmbeddingIndex.from_experiment_dir(exp_dir, phase=args.phase)
+        if args.rerank:
+            scores = k_reciprocal_rerank(query_vec, index.embeddings)[0]
+            top_indices = np.argsort(-scores)[: min(args.top_k, len(scores))]
+            for rank, raw_idx in enumerate(top_indices, start=1):
+                idx = int(raw_idx)
+                class_name, _paths = index._describe_index(idx)
+                logger.info(
+                    "Match #%d: index=%d class=%s rerank_score=%.4f",
+                    rank,
+                    idx,
+                    class_name,
+                    float(scores[idx]),
+                )
+        else:
+            matches = index.query_vector(query_vec[0], top_k=args.top_k)
+            for rank, match in enumerate(matches, start=1):
+                logger.info(
+                    "Match #%d: index=%d class=%s score=%.4f",
+                    rank,
+                    match.index,
+                    match.class_name,
+                    match.score,
+                )
         return 0
 
     index = EmbeddingIndex.from_experiment_dir(args.experiment_dir, phase=args.phase)

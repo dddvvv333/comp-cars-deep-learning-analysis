@@ -41,6 +41,11 @@ class ExperimentSummary:
     test_nmi: float | None = None
     test_silhouette: float | None = None
     test_purity: float | None = None
+    val_map: float | None = None
+    val_recall_at_1: float | None = None
+    test_map: float | None = None
+    test_recall_at_1: float | None = None
+    test_eer: float | None = None
     package_version: str | None = None
     git_commit: str | None = None
 
@@ -122,6 +127,17 @@ def _summarize_results_file(results_path: Path) -> ExperimentSummary | None:
         test_metrics = (
             test_eval.get("metrics", {}) if isinstance(test_eval, dict) else {}
         )
+        val_ret = (
+            phase.get("retrieval_evaluation", {}) if isinstance(phase, dict) else {}
+        )
+        test_ret = (
+            phase.get("test_retrieval_evaluation", {})
+            if isinstance(phase, dict)
+            else {}
+        )
+        test_ver = (
+            test_ret.get("verification", {}) if isinstance(test_ret, dict) else {}
+        )
         return ExperimentSummary(
             name=str(raw.get("experiment_name", exp_dir.name)),
             stage="stage2",
@@ -174,6 +190,31 @@ def _summarize_results_file(results_path: Path) -> ExperimentSummary | None:
             best_purity=(
                 float(best_row["purity"])
                 if best_row and best_row.get("purity") is not None
+                else None
+            ),
+            val_map=(
+                float(val_ret["mAP"])
+                if isinstance(val_ret, dict) and val_ret.get("mAP") is not None
+                else None
+            ),
+            val_recall_at_1=(
+                float(val_ret["recall@1"])
+                if isinstance(val_ret, dict) and val_ret.get("recall@1") is not None
+                else None
+            ),
+            test_map=(
+                float(test_ret["mAP"])
+                if isinstance(test_ret, dict) and test_ret.get("mAP") is not None
+                else None
+            ),
+            test_recall_at_1=(
+                float(test_ret["recall@1"])
+                if isinstance(test_ret, dict) and test_ret.get("recall@1") is not None
+                else None
+            ),
+            test_eer=(
+                float(test_ver["eer"])
+                if isinstance(test_ver, dict) and test_ver.get("eer") is not None
                 else None
             ),
             package_version=provenance.get("package_version"),
@@ -252,6 +293,8 @@ def render_markdown_report(df: pd.DataFrame) -> str:
         "best_nmi",
         "best_silhouette",
         "best_purity",
+        "val_map",
+        "test_map",
     ]
     present = [col for col in columns if col in df.columns]
     lines = [

@@ -120,3 +120,87 @@ search_space:
       type: "float"
       low: 0.5
       high: 50.0
+  densmap:
+    n_components:
+      type: "int"
+      low: 2
+      high: 50
+    n_neighbors:
+      type: "int"
+      low: 5
+      high: 150
+    min_dist:
+      type: "float"
+      low: 0.0
+      high: 0.6
+    dens_lambda:
+      type: "float"
+      low: 0.5
+      high: 5.0
+    metric:
+      type: "categorical"
+      choices: ["euclidean", "cosine"]
+  spectral:
+    n_components:
+      type: "int"
+      low: 2
+      high: 16
+    n_neighbors:
+      type: "int"
+      low: 5
+      high: 50
+    affinity:
+      type: "categorical"
+      choices: ["nearest_neighbors", "rbf"]
+  pacmap:
+    n_components:
+      type: "int"
+      low: 2
+      high: 10
+    n_neighbors:
+      type: "int"
+      low: 5
+      high: 30
+    MN_ratio:
+      type: "float"
+      low: 0.2
+      high: 1.0
+    FP_ratio:
+      type: "float"
+      low: 1.0
+      high: 4.0
+  trimap:
+    n_dims:
+      type: "int"
+      low: 2
+      high: 10
+    n_inliers:
+      type: "int"
+      low: 4
+      high: 20
+    n_outliers:
+      type: "int"
+      low: 2
+      high: 10
+    n_random:
+      type: "int"
+      low: 2
+      high: 10
+  louvain:
+    n_neighbors:
+      type: "int"
+      low: 5
+      high: 40
+    resolution:
+      type: "float"
+      low: 0.2
+      high: 2.5
+  leiden:
+    n_neighbors:
+      type: "int"
+      low: 5
+      high: 40
+    resolution:
+      type: "float"
+      low: 0.2
+      high: 2.5

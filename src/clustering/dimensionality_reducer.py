@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import gc
 import multiprocessing as mp
+import time
 import warnings
 from typing import Any
 
 import numpy as np
 import optuna
 import umap
+from scipy.spatial.distance import pdist
+from scipy.stats import spearmanr
 from sklearn.decomposition import PCA, IncrementalPCA
-from sklearn.manifold import TSNE, trustworthiness
+from sklearn.manifold import TSNE, SpectralEmbedding, trustworthiness
 from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 
@@ -30,9 +33,61 @@ from src.config.defaults import (
 from src.utils.io_utils import to_numpy
 from src.utils.logging import get_logger, log_metrics
 
-__all__ = ["DimensionalityReducer"]
+__all__ = ["DimensionalityReducer", "compute_topology_metrics"]
 
 logger = get_logger(__name__)
+
+
+class _IdentityL2Reducer:
+    """Pass-through reducer returning L2-normalized high-D embeddings."""
+
+    def fit_transform(self, x: np.ndarray) -> np.ndarray:
+        """L2-normalize rows of ``x``."""
+        arr = np.asarray(x, dtype=np.float32)
+        norms = np.linalg.norm(arr, axis=1, keepdims=True)
+        safe = np.where(norms > 1e-12, norms, 1.0)
+        out: np.ndarray = arr / safe
+        return out
+
+
+def compute_topology_metrics(
+    high_d: np.ndarray,
+    low_d: np.ndarray,
+    *,
+    n_neighbors: int = 5,
+    max_samples: int = 500,
+    seed: int = DEFAULT_SEED,
+) -> dict[str, float]:
+    """Compute local (trustworthiness/continuity) and global (Shepard) metrics."""
+    n_samples = int(high_d.shape[0])
+    if n_samples < 3:
+        return {
+            "trustworthiness": 0.0,
+            "continuity": 0.0,
+            "shepard_spearman": 0.0,
+        }
+    k = max(1, min(int(n_neighbors), max(1, (n_samples - 1) // 2)))
+    trust = float(trustworthiness(high_d, low_d, n_neighbors=k))
+    cont = float(trustworthiness(low_d, high_d, n_neighbors=k))
+
+    if n_samples > max_samples:
+        rng = np.random.default_rng(seed)
+        idx = rng.choice(n_samples, size=max_samples, replace=False)
+        sub_h = high_d[idx]
+        sub_l = low_d[idx]
+    else:
+        sub_h = high_d
+        sub_l = low_d
+
+    d_high = pdist(sub_h)
+    d_low = pdist(sub_l)
+    stat = spearmanr(d_high, d_low).statistic
+    shepard = float(stat) if np.isfinite(stat) else 0.0
+    return {
+        "trustworthiness": trust,
+        "continuity": cont,
+        "shepard_spearman": shepard,
+    }
 
 
 class DimensionalityReducer:
@@ -104,6 +159,8 @@ class DimensionalityReducer:
         self.results: dict[str, np.ndarray] = {}
         self.scores: dict[str, float] = {}
         self.best_params: dict[str, dict[str, Any]] = {}
+        self.topology_metrics: dict[str, dict[str, float]] = {}
+        self.runtimes: dict[str, float] = {}
 
         logger.info(
             f"DimensionalityReducer initialized: {self.embeddings.shape[0]} samples, "
@@ -158,11 +215,45 @@ class DimensionalityReducer:
             "negative_sample_rate": (2, 15),
         }
 
+    def _get_spectral_params_range(self) -> dict[str, Any]:
+        """Compute SpectralEmbedding hyperparameter ranges from data shape."""
+        n_samples = len(self.embeddings)
+        max_nn = max(2, min(50, n_samples - 1))
+        return {
+            "n_components": (2, max(2, min(16, n_samples - 2))),
+            "n_neighbors": (max(2, min(5, max_nn)), max_nn),
+            "affinity": ["nearest_neighbors", "rbf"],
+        }
+
+    def _get_pacmap_params_range(self) -> dict[str, Any]:
+        """Compute PaCMAP hyperparameter ranges from data shape."""
+        n_samples = len(self.embeddings)
+        max_nn = max(2, min(30, n_samples - 2))
+        return {
+            "n_components": (2, max(2, min(10, n_samples - 2))),
+            "n_neighbors": (max(2, min(5, max_nn)), max_nn),
+            "MN_ratio": (0.2, 1.0),
+            "FP_ratio": (1.0, 4.0),
+        }
+
+    def _get_trimap_params_range(self) -> dict[str, Any]:
+        """Compute TriMAP hyperparameter ranges from data shape."""
+        n_samples = len(self.embeddings)
+        max_inliers = max(2, min(20, max(2, n_samples // 4)))
+        max_outliers = max(1, min(10, max(1, n_samples // 5)))
+        max_random = max(1, min(10, max(1, n_samples // 5)))
+        return {
+            "n_dims": (2, max(2, min(10, n_samples - 2))),
+            "n_inliers": (min(2, max_inliers), max_inliers),
+            "n_outliers": (1, max_outliers),
+            "n_random": (1, max_random),
+        }
+
     def _create_reducer(self, method: str, params: dict[str, Any]) -> Any:
         """Instantiate the reducer object for ``method`` with ``params``.
 
         Args:
-            method: Reduction method (``'pca'``, ``'tsne'``, or ``'umap'``).
+            method: Reduction method name.
             params: Hyperparameter dictionary for the reducer.
 
         Returns:
@@ -170,7 +261,10 @@ class DimensionalityReducer:
 
         Raises:
             ValueError: If ``method`` is unknown.
+            ImportError: If an optional manifold library is missing.
         """
+        if method == "none":
+            return _IdentityL2Reducer()
         if method == "pca":
             if self.use_incremental and self.embeddings.shape[0] > 10000:
                 return IncrementalPCA(
@@ -187,6 +281,28 @@ class DimensionalityReducer:
                 low_memory=True,
                 **params,
             )
+        if method == "densmap":
+            return umap.UMAP(
+                densmap=True,
+                random_state=self.seed,
+                n_jobs=self.n_jobs,
+                low_memory=True,
+                **params,
+            )
+        if method == "spectral":
+            return SpectralEmbedding(
+                random_state=self.seed,
+                n_jobs=self.n_jobs,
+                **params,
+            )
+        if method == "pacmap":
+            import pacmap
+
+            return pacmap.PaCMAP(random_state=self.seed, **params)
+        if method == "trimap":
+            import trimap
+
+            return trimap.TRIMAP(**params)
         raise ValueError(f"Unknown method: {method}")
 
     def _optimize_parameters(self, method: str) -> dict[str, Any]:
@@ -198,6 +314,9 @@ class DimensionalityReducer:
         Returns:
             Best hyperparameter dictionary found by Optuna.
         """
+        if method == "none":
+            logger.info("NONE reducer requires 0 Optuna trials (L2 pass-through).")
+            return {}
 
         def objective(trial: Any) -> float:
             try:
@@ -208,8 +327,12 @@ class DimensionalityReducer:
                     max_comp = max(2, min(n_features - 1, n_samples - 1))
                     bounds: dict[str, tuple[float | int, float | int]] = {
                         "n_components": (2, max_comp),
+                        "n_dims": (2, max_comp),
                         "perplexity": (2, max(2, (n_samples - 1) // 2)),
-                        "n_neighbors": (2, max(2, n_samples - 1)),
+                        "n_neighbors": (2, max(2, n_samples - 2)),
+                        "n_inliers": (1, max(2, n_samples // 3)),
+                        "n_outliers": (1, max(1, n_samples // 4)),
+                        "n_random": (1, max(1, n_samples // 4)),
                     }
                     params: dict[str, Any] = sample_search_space(
                         trial,
@@ -242,7 +365,7 @@ class DimensionalityReducer:
                             "early_exaggeration", *tsne_ranges["early_exaggeration"]
                         ),
                     }
-                elif method == "umap":
+                elif method in ("umap", "densmap"):
                     umap_ranges = self._get_umap_params_range()
                     params = {
                         "n_components": trial.suggest_int(
@@ -267,6 +390,53 @@ class DimensionalityReducer:
                             "negative_sample_rate", *umap_ranges["negative_sample_rate"]
                         ),
                     }
+                    if method == "densmap":
+                        params["dens_lambda"] = trial.suggest_float(
+                            "dens_lambda", 0.5, 5.0
+                        )
+                elif method == "spectral":
+                    sp_ranges = self._get_spectral_params_range()
+                    params = {
+                        "n_components": trial.suggest_int(
+                            "n_components", *sp_ranges["n_components"]
+                        ),
+                        "n_neighbors": trial.suggest_int(
+                            "n_neighbors", *sp_ranges["n_neighbors"]
+                        ),
+                        "affinity": trial.suggest_categorical(
+                            "affinity", sp_ranges["affinity"]
+                        ),
+                    }
+                elif method == "pacmap":
+                    pm_ranges = self._get_pacmap_params_range()
+                    params = {
+                        "n_components": trial.suggest_int(
+                            "n_components", *pm_ranges["n_components"]
+                        ),
+                        "n_neighbors": trial.suggest_int(
+                            "n_neighbors", *pm_ranges["n_neighbors"]
+                        ),
+                        "MN_ratio": trial.suggest_float(
+                            "MN_ratio", *pm_ranges["MN_ratio"]
+                        ),
+                        "FP_ratio": trial.suggest_float(
+                            "FP_ratio", *pm_ranges["FP_ratio"]
+                        ),
+                    }
+                elif method == "trimap":
+                    tm_ranges = self._get_trimap_params_range()
+                    params = {
+                        "n_dims": trial.suggest_int("n_dims", *tm_ranges["n_dims"]),
+                        "n_inliers": trial.suggest_int(
+                            "n_inliers", *tm_ranges["n_inliers"]
+                        ),
+                        "n_outliers": trial.suggest_int(
+                            "n_outliers", *tm_ranges["n_outliers"]
+                        ),
+                        "n_random": trial.suggest_int(
+                            "n_random", *tm_ranges["n_random"]
+                        ),
+                    }
                 else:
                     raise ValueError(f"Unsupported method: {method}")
 
@@ -277,7 +447,14 @@ class DimensionalityReducer:
                     return -1.0
 
                 silhouette_val = silhouette_score(reduced_embeddings, self.labels)
-                if method in ("umap", "tsne"):
+                if method in (
+                    "umap",
+                    "densmap",
+                    "tsne",
+                    "spectral",
+                    "pacmap",
+                    "trimap",
+                ):
                     trust_val = trustworthiness(
                         self.embeddings,
                         reduced_embeddings,
@@ -378,13 +555,24 @@ class DimensionalityReducer:
 
         for method in target_methods:
             logger.info(f"Processing {method.upper()}...")
+            t0 = time.perf_counter()
             try:
                 reduced_embeddings = self.reduce(method)
+                elapsed = float(time.perf_counter() - t0)
                 results[method] = reduced_embeddings
+                self.runtimes[method] = elapsed
                 score = float(silhouette_score(reduced_embeddings, self.labels))
                 self.scores[method] = score
+                topo = compute_topology_metrics(
+                    self.embeddings, reduced_embeddings, seed=self.seed
+                )
+                self.topology_metrics[method] = topo
                 log_metrics(
-                    {"silhouette_score": score},
+                    {
+                        "silhouette_score": score,
+                        "runtime_seconds": elapsed,
+                        **topo,
+                    },
                     phase=f"reduction/{method}",
                     logger=logger,
                 )
@@ -470,10 +658,10 @@ class DimensionalityReducer:
                 if perp >= n_samples:
                     safe_params["perplexity"] = max_perp
                     clamped["perplexity"] = max_perp
-        elif method == "umap":
+        elif method in ("umap", "densmap", "spectral", "pacmap"):
             if "n_neighbors" in safe_params:
                 nn = int(safe_params["n_neighbors"])
-                max_nn = max(2, n_samples - 1)
+                max_nn = max(2, n_samples - 2 if method == "pacmap" else n_samples - 1)
                 if nn > max_nn:
                     safe_params["n_neighbors"] = max_nn
                     clamped["n_neighbors"] = max_nn
@@ -483,6 +671,24 @@ class DimensionalityReducer:
                 if nc > max_nc:
                     safe_params["n_components"] = max_nc
                     clamped["n_components"] = max_nc
+        elif method == "trimap":
+            if "n_dims" in safe_params:
+                nd = int(safe_params["n_dims"])
+                max_nd = max(1, n_samples - 2)
+                if nd > max_nd:
+                    safe_params["n_dims"] = max_nd
+                    clamped["n_dims"] = max_nd
+            for key, frac in (
+                ("n_inliers", 3),
+                ("n_outliers", 4),
+                ("n_random", 4),
+            ):
+                if key in safe_params:
+                    val = int(safe_params[key])
+                    limit = max(1, n_samples // frac)
+                    if val > limit:
+                        safe_params[key] = limit
+                        clamped[key] = limit
 
         if clamped:
             logger.warning(

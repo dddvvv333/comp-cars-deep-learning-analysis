@@ -148,8 +148,11 @@ def test_end_to_end_stage1_to_stage2_cli(
         "results.json",
         "baseline_embeddings.npy",
         "finetuned_embeddings.npy",
+        "finetuned_test_embeddings.npy",
         "labels.npy",
+        "test_labels.npy",
         "split_metadata.json",
+        "test_split_metadata.json",
         "run.log",
         "events.jsonl",
         "metrics.jsonl",
@@ -216,6 +219,12 @@ def test_end_to_end_stage1_to_stage2_cli(
     assert isinstance(
         stage2_results["baseline_analysis"]["reduction"]["scores"]["pca"], float
     )
+    ft_analysis = stage2_results["finetuned_analysis"]
+    assert "test_evaluation" in ft_analysis
+    assert "retrieval_evaluation" in ft_analysis
+    assert "mAP" in ft_analysis["retrieval_evaluation"]
+    assert "verification" in ft_analysis["retrieval_evaluation"]
+    assert "topology_metrics" in ft_analysis["reduction"]
     metrics_events = [
         json.loads(line)
         for line in (stage2_dir / "metrics.jsonl").read_text("utf-8").splitlines()

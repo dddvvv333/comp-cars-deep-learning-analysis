@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import gc
 import multiprocessing as mp
+import time
 import warnings
 from typing import Any
 
 import numpy as np
 import optuna
 import pandas as pd
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import connected_components
 from sklearn.cluster import DBSCAN, HDBSCAN, OPTICS, AgglomerativeClustering
 from sklearn.metrics import (
     adjusted_rand_score,
@@ -28,6 +31,7 @@ from sklearn.neighbors import NearestNeighbors
 from src.config.defaults import (
     DEFAULT_CLUSTERING_METHODS,
     DEFAULT_CLUSTERING_TRIALS,
+    DEFAULT_HPO_MODE,
     DEFAULT_N_JOBS,
     DEFAULT_SEED,
 )
@@ -37,6 +41,163 @@ from src.utils.logging import get_logger, log_metrics
 __all__ = ["ClusteringAnalyzer", "fast_purity_calculation"]
 
 logger = get_logger(__name__)
+
+
+def _build_mutual_cosine_igraph(x: np.ndarray, n_neighbors: int) -> Any:
+    """Build a weighted undirected cosine k-NN ``igraph.Graph``."""
+    import igraph as ig
+
+    arr = np.asarray(x, dtype=np.float32)
+    n_samples = int(arr.shape[0])
+    k = max(2, min(int(n_neighbors), n_samples - 1))
+    nn = NearestNeighbors(n_neighbors=k + 1, metric="cosine")
+    nn.fit(arr)
+    dists, indices = nn.kneighbors(arr)
+
+    edges: dict[tuple[int, int], float] = {}
+    for i in range(n_samples):
+        for dist, j_raw in zip(dists[i, 1:], indices[i, 1:], strict=True):
+            j = int(j_raw)
+            if j == i:
+                continue
+            key = (i, j) if i < j else (j, i)
+            weight = max(1e-6, float(1.0 - dist))
+            if key not in edges or weight > edges[key]:
+                edges[key] = weight
+
+    edge_list = list(edges.keys())
+    weights = [edges[e] for e in edge_list]
+    graph = ig.Graph(n=n_samples, edges=edge_list, directed=False)
+    graph.es["weight"] = weights
+    return graph
+
+
+class _FinchClusterer:
+    """Parameter-free FINCH (First Integer Neighbor Clustering Hierarchy)."""
+
+    def __init__(
+        self, metric: str = "cosine", target_partition: str = "best"
+    ) -> None:
+        self.metric = metric
+        self.target_partition = target_partition
+
+    def _one_step(self, features: np.ndarray) -> np.ndarray:
+        n = int(features.shape[0])
+        if n <= 2:
+            return np.zeros(n, dtype=np.int32)
+        nn = NearestNeighbors(n_neighbors=2, metric=self.metric)
+        nn.fit(features)
+        _, idx = nn.kneighbors(features)
+        first_nn = idx[:, 1]
+
+        # Symmetric + shared 1-NN adjacency matrix
+        rows = np.arange(n, dtype=np.int32)
+        adj = csr_matrix(
+            (np.ones(n, dtype=np.int8), (rows, first_nn)),
+            shape=(n, n),
+        )
+        sym = adj + adj.T
+        shared = adj @ adj.T
+        combined = (sym + shared).tocsr()
+        combined.data[:] = 1
+        _, labels = connected_components(combined, directed=False)
+        return np.asarray(labels, dtype=np.int32)
+
+    def fit_predict(self, x: np.ndarray) -> np.ndarray:
+        """Compute FINCH hierarchy and return selected cluster labels."""
+        arr = np.asarray(x, dtype=np.float32)
+        n_samples = int(arr.shape[0])
+        if n_samples < 3:
+            return np.zeros(n_samples, dtype=np.int32)
+
+        partitions: list[np.ndarray] = []
+        cur_labels = np.arange(n_samples, dtype=np.int32)
+        cur_features = arr
+
+        for _ in range(15):
+            step = self._one_step(cur_features)
+            new_labels = step[cur_labels]
+            n_clusters = int(len(np.unique(new_labels)))
+            if n_clusters >= len(np.unique(cur_labels)) or n_clusters < 2:
+                break
+            partitions.append(new_labels)
+            cur_labels = new_labels
+            if n_clusters <= 2:
+                break
+            cur_features = np.stack(
+                [arr[cur_labels == c].mean(axis=0) for c in range(n_clusters)],
+                axis=0,
+            )
+
+        if not partitions:
+            return self._one_step(arr)
+        if self.target_partition != "best":
+            return partitions[-1]
+
+        best_labels = partitions[0]
+        best_score = -2.0
+        for part in partitions:
+            n_c = int(len(np.unique(part)))
+            if 2 <= n_c <= max(2, int(n_samples * 0.6)):
+                try:
+                    sc = float(silhouette_score(arr, part))
+                except Exception:
+                    sc = -1.0
+                if sc > best_score:
+                    best_score = sc
+                    best_labels = part
+        return best_labels
+
+
+class _LouvainClusterer:
+    """Louvain community detection on a cosine mutual k-NN graph."""
+
+    def __init__(
+        self,
+        n_neighbors: int = 15,
+        resolution: float = 1.0,
+        seed: int = DEFAULT_SEED,
+    ) -> None:
+        self.n_neighbors = int(n_neighbors)
+        self.resolution = float(resolution)
+        self.seed = int(seed)
+
+    def fit_predict(self, x: np.ndarray) -> np.ndarray:
+        """Fit Louvain community partition and return integer labels."""
+        np.random.seed(self.seed)
+        graph = _build_mutual_cosine_igraph(x, self.n_neighbors)
+        partition = graph.community_multilevel(
+            weights="weight", resolution=self.resolution
+        )
+        return np.asarray(partition.membership, dtype=np.int32)
+
+
+class _LeidenClusterer:
+    """Leiden community detection on a cosine mutual k-NN graph."""
+
+    def __init__(
+        self,
+        n_neighbors: int = 15,
+        resolution: float = 1.0,
+        seed: int = DEFAULT_SEED,
+    ) -> None:
+        self.n_neighbors = int(n_neighbors)
+        self.resolution = float(resolution)
+        self.seed = int(seed)
+
+    def fit_predict(self, x: np.ndarray) -> np.ndarray:
+        """Fit Leiden community partition and return integer labels."""
+        import leidenalg
+
+        graph = _build_mutual_cosine_igraph(x, self.n_neighbors)
+        partition = leidenalg.find_partition(
+            graph,
+            leidenalg.RBConfigurationVertexPartition,
+            weights="weight",
+            resolution_parameter=self.resolution,
+            seed=self.seed,
+        )
+        return np.asarray(partition.membership, dtype=np.int32)
 
 
 def fast_purity_calculation(
@@ -99,6 +260,7 @@ class ClusteringAnalyzer:
         optuna_n_jobs: int = 1,
         optuna_storage: str | None = None,
         search_spaces: dict[str, dict[str, Any]] | None = None,
+        hpo_mode: str = DEFAULT_HPO_MODE,
     ) -> None:
         """Initialize the clustering analyzer.
 
@@ -113,6 +275,8 @@ class ClusteringAnalyzer:
             optuna_storage: Optional Optuna RDB storage URL (e.g., SQLite) for
                 resumable sweeps.
             search_spaces: Optional per-method declarative YAML search spaces.
+            hpo_mode: Optimization mode (``'optuna'``, ``'fast_heuristic'``, or
+                ``'parameter_free'``).
         """
         if available_methods is None:
             available_methods = list(DEFAULT_CLUSTERING_METHODS)
@@ -128,12 +292,14 @@ class ClusteringAnalyzer:
         self.search_spaces: dict[str, dict[str, Any]] = (
             dict(search_spaces) if search_spaces else {}
         )
+        self.hpo_mode = str(hpo_mode)
         self.n_true_clusters = len(np.unique(self.true_labels))
 
         self.results: dict[str, np.ndarray] = {}
         self.best_params: dict[str, dict[str, Any]] = {}
         self.cluster_labels: dict[str, np.ndarray] = {}
         self._metrics_cache: dict[str, dict[str, float]] = {}
+        self.runtimes: dict[str, float] = {}
 
         logger.info(
             f"ClusteringAnalyzer initialized: {len(self.embeddings)} samples, "
@@ -206,6 +372,36 @@ class ClusteringAnalyzer:
             "linkage": ["ward", "complete", "average", "single"],
         }
 
+    def _get_graph_params_range(self) -> dict[str, tuple[Any, Any]]:
+        """Return search ranges for graph community clusterers."""
+        n_samples = len(self.embeddings)
+        max_nn = max(2, min(40, n_samples - 1))
+        return {
+            "n_neighbors": (min(3, max_nn), max_nn),
+            "resolution": (0.2, 2.5),
+        }
+
+    def _get_heuristic_params(self, method: str) -> dict[str, Any]:
+        """Return zero-Optuna heuristic defaults for ``method``."""
+        n_samples = len(self.embeddings)
+        if method == "finch":
+            return {}
+        if method in ("louvain", "leiden"):
+            return {
+                "n_neighbors": max(2, min(15, n_samples - 1)),
+                "resolution": 1.0,
+            }
+        if method == "hdbscan":
+            return {"min_cluster_size": max(2, min(5, max(2, n_samples // 5)))}
+        if method == "agglomerative":
+            return {"linkage": "ward", "distance_threshold": 5.0}
+        if method == "dbscan":
+            eps_min, eps_max = self._get_dbscan_params_range()["eps"]
+            return {"eps": float(0.5 * (eps_min + eps_max)), "min_samples": 3}
+        if method == "optics":
+            return {"min_samples": max(2, min(3, n_samples - 1))}
+        raise ValueError(f"Unknown method: {method}")
+
     def _create_clusterer(self, method: str, params: dict[str, Any]) -> Any:
         """Instantiate the clusterer for ``method`` with ``params``.
 
@@ -219,6 +415,12 @@ class ClusteringAnalyzer:
         Raises:
             ValueError: If ``method`` is unknown.
         """
+        if method == "finch":
+            return _FinchClusterer(**params)
+        if method == "louvain":
+            return _LouvainClusterer(seed=self.seed, **params)
+        if method == "leiden":
+            return _LeidenClusterer(seed=self.seed, **params)
         if method == "dbscan":
             return DBSCAN(n_jobs=self.n_jobs, **params)
         if method == "hdbscan":
@@ -244,6 +446,12 @@ class ClusteringAnalyzer:
         Returns:
             Best hyperparameter dictionary found by Optuna.
         """
+        if method == "finch":
+            logger.info("FINCH is parameter-free (0 Optuna trials).")
+            return {}
+        if self.hpo_mode in ("parameter_free", "fast_heuristic"):
+            return self._get_heuristic_params(method)
+
         param_ranges: dict[str, Any]
         if method == "dbscan":
             param_ranges = self._get_dbscan_params_range()
@@ -253,6 +461,8 @@ class ClusteringAnalyzer:
             param_ranges = self._get_optics_params_range()
         elif method == "agglomerative":
             param_ranges = self._get_agglomerative_params_range()
+        elif method in ("louvain", "leiden"):
+            param_ranges = self._get_graph_params_range()
         else:
             raise ValueError(f"Unknown method: {method}")
 
@@ -319,6 +529,15 @@ class ClusteringAnalyzer:
                         "distance_threshold": distance_threshold,
                         "linkage": linkage,
                         "n_clusters": None,
+                    }
+                elif method in ("louvain", "leiden"):
+                    params = {
+                        "n_neighbors": trial.suggest_int(
+                            "n_neighbors", *param_ranges["n_neighbors"]
+                        ),
+                        "resolution": trial.suggest_float(
+                            "resolution", *param_ranges["resolution"]
+                        ),
                     }
                 else:
                     raise ValueError(f"Unknown method: {method}")
@@ -440,7 +659,7 @@ class ClusteringAnalyzer:
         if params is None:
             logger.info(f"Optimizing parameters for {method.upper()}...")
             params = self._optimize_parameters(method)
-            if not params:
+            if not params and method != "finch":
                 raise ValueError(f"Could not find valid parameters for {method}")
             self.best_params[method] = params
 
@@ -467,8 +686,11 @@ class ClusteringAnalyzer:
 
         for method in target_methods:
             logger.info(f"Processing {method.upper()}...")
+            t0 = time.perf_counter()
             try:
                 labels = self.cluster(method)
+                elapsed = float(time.perf_counter() - t0)
+                self.runtimes[method] = elapsed
                 results[method] = labels
                 self.cluster_labels[method] = labels
 
@@ -478,6 +700,7 @@ class ClusteringAnalyzer:
                     "n_clusters": int(len(np.unique(labels))),
                     "silhouette_score": float(metrics["silhouette_score"]),
                     "adjusted_rand_score": float(metrics["adjusted_rand_score"]),
+                    "runtime_seconds": elapsed,
                 }
                 for key in (
                     "normalized_mutual_info",
@@ -735,14 +958,15 @@ class ClusteringAnalyzer:
         safe_params = dict(params)
         clamped: dict[str, Any] = {}
 
-        for key in ("min_samples", "min_cluster_size", "n_clusters"):
+        for key in ("min_samples", "min_cluster_size", "n_clusters", "n_neighbors"):
             if key in safe_params:
                 val = int(safe_params[key])
-                limit = (
-                    max(2, n_samples)
-                    if key == "min_cluster_size"
-                    else max(1, n_samples)
-                )
+                if key == "min_cluster_size":
+                    limit = max(2, n_samples)
+                elif key == "n_neighbors":
+                    limit = max(2, n_samples - 1)
+                else:
+                    limit = max(1, n_samples)
                 if val > limit:
                     safe_params[key] = limit
                     clamped[key] = limit

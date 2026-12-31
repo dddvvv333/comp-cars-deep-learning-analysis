@@ -70,7 +70,8 @@ def _render_leaderboard_tab(st: Any, results_root: Path) -> None:
 
     selected_path = st.selectbox("Inspect metrics.jsonl for run:", df["path"].tolist())
     if selected_path:
-        events = load_metrics_jsonl(Path(selected_path) / "metrics.jsonl")
+        run_dir = Path(selected_path)
+        events = load_metrics_jsonl(run_dir / "metrics.jsonl")
         metric_rows = [
             {"epoch": ev.get("epoch", i), **ev.get("metrics", {})}
             for i, ev in enumerate(events)
@@ -81,6 +82,41 @@ def _render_leaderboard_tab(st: Any, results_root: Path) -> None:
             st.line_chart(mdf)
         else:
             st.caption("No epoch metric events recorded for this run.")
+
+        results_file = run_dir / "results.json"
+        if results_file.exists():
+            try:
+                raw_res: dict[str, Any] = json.loads(
+                    results_file.read_text(encoding="utf-8")
+                )
+                phase = raw_res.get("finetuned_analysis") or raw_res.get(
+                    "baseline_analysis"
+                )
+                if isinstance(phase, dict):
+                    ret = phase.get("retrieval_evaluation")
+                    if isinstance(ret, dict):
+                        st.markdown("#### Retrieval & Verification Metrics")
+                        ver = ret.get("verification", {})
+                        c1, c2, c3, c4 = st.columns(4)
+                        c1.metric("Val mAP", f"{float(ret.get('mAP', 0.0)):.4f}")
+                        c2.metric(
+                            "Val Recall@1", f"{float(ret.get('recall@1', 0.0)):.4f}"
+                        )
+                        c3.metric("ROC-AUC", f"{float(ver.get('roc_auc', 0.0)):.4f}")
+                        c4.metric("EER", f"{float(ver.get('eer', 1.0)):.4f}")
+                        cmc = ret.get("cmc")
+                        if isinstance(cmc, list) and cmc:
+                            st.line_chart(pd.DataFrame({"CMC": cmc}))
+
+                    topo = phase.get("reduction", {}).get("topology_metrics")
+                    if isinstance(topo, dict) and topo:
+                        st.markdown("#### Manifold Topology Preservation")
+                        st.dataframe(
+                            pd.DataFrame.from_dict(topo, orient="index"),
+                            use_container_width=True,
+                        )
+            except Exception:
+                pass
 
 
 def _render_cluster_tab(st: Any, exp_dir: Path) -> None:
